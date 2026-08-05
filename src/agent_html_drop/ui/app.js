@@ -163,6 +163,21 @@
           copyUrl(f.url);
         };
         tdActions.appendChild(copyBtn);
+        // Delete action — always rendered, shown only in anno mode via the
+        // body.anno-mode class (see style.css .row-delete). Render-time
+        // gating would never show it: loadFiles runs once on page load
+        // when mode is still 'read', and setMode doesn't re-render the
+        // table. Deletion needs the anno session cookie (api._make_delete_file).
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "row-action danger row-delete";
+        delBtn.textContent = "删除";
+        delBtn.setAttribute("aria-label", "删除 " + f.name);
+        delBtn.onclick = function (ev) {
+          ev.stopPropagation();   // don't bubble to row preview
+          deleteFile(f.name);
+        };
+        tdActions.appendChild(delBtn);
 
         tr.appendChild(tdName);
         tr.appendChild(tdSize);
@@ -222,6 +237,34 @@
     } else {
       fallbackCopy(url);
     }
+  }
+
+  function deleteFile(name) {
+    if (!window.confirm("删除 " + name + "?\n此操作同时清除该文档的批注,不可恢复。")) return;
+    fetch("/api/files/" + encodeURIComponent(name), {
+      method: "DELETE",
+      credentials: credentials(),
+      headers: { "Origin": originFor() },
+    }).then(function (r) {
+      if (r.status === 200) {
+        toast("已删除 " + name);
+        // If the deleted file was open in the preview, drop it. Clear the
+        // last-file memory first so loadFiles() below doesn't re-open the
+        // now-missing file (→ a 404 iframe); then hide the section — the
+        // previewHiddenObserver wires that to clearing anno state.
+        if (annoCurrentFile === name) {
+          lsSetStr(LS_LAST_FILE, "");
+          $previewSection.hidden = true;
+        }
+        loadFiles();
+      } else if (r.status === 401) {
+        toast("session 已过期,请退出批注模式重新进入", true);
+      } else {
+        toast("删除失败 " + r.status, true);
+      }
+    }).catch(function () {
+      toast("网络错误,稍后重试", true);
+    });
   }
 
   function fallbackCopy(text) {
@@ -354,7 +397,6 @@
   var $annoList = document.getElementById("anno-list");
   var $annoEmpty = document.getElementById("anno-empty");
   var $annoSidebarRefresh = document.getElementById("anno-sidebar-refresh");
-  var $annoSidebarTitle = document.getElementById("anno-sidebar-title");
   var $annoCollapse = document.getElementById("anno-collapse");
   var $annoOpener = document.getElementById("anno-opener");
   var $tocToggle = document.getElementById("toc-toggle");
@@ -389,10 +431,17 @@
 
   function setMode(newMode) {
     mode = newMode;
+    // Mirror mode on <body> so CSS can show/hide anno-only affordances
+    // (e.g. the per-row delete button, .row-delete) without re-rendering
+    // the file table — loadFiles runs once on load; setMode doesn't redo it.
+    document.body.classList.toggle("anno-mode", mode === "anno");
     hidePreviewPopover();
     if (mode === "anno") {
       $annoToggle.hidden = true;
       $annoModeHint.hidden = false;
+      // The side panel is anno mode's editing surface — surface it on entry.
+      // (Still foldable afterwards; the fold persists like read mode's.)
+      setAnnoCollapsed(false);
     } else {
       $annoToggle.hidden = false;
       $annoModeHint.hidden = true;
@@ -412,13 +461,16 @@
   // Read mode with zero annotations stays out of the way.
   function applyAnnoSidebarVisibility() {
     var relevant = !!annoCurrentFile && (mode === "anno" || annoEntries.length > 0);
-    // Anno mode treats the sidebar as the editing surface → show by default.
-    // Read mode keeps it folded (clear of the reading column) unless the
-    // user explicitly opened it; comments are read via the click popover.
-    var wantVisible = relevant && (mode === "anno" || !annoCollapsed);
+    // The fold is user-controlled in BOTH modes — anno mode auto-opens the
+    // panel on entry (see setMode) since it's the editing surface, but the
+    // collapse button is never taken away. While open, the panel PUSHES the
+    // page left (body.anno-sidebar-open, see style.css) instead of overlaying
+    // it, so the right-edge controls (大纲 toggle, iframe scrollbar, header
+    // actions) stay clickable. Comments are also readable via the popover.
+    var wantVisible = relevant && !annoCollapsed;
     $annoSidebar.classList.toggle("collapsed", !wantVisible);
     $annoOpener.hidden = !(relevant && !wantVisible);
-    if ($annoCollapse) $annoCollapse.hidden = (mode === "anno");
+    document.body.classList.toggle("anno-sidebar-open", wantVisible);
   }
 
   function setAnnoCollapsed(c) {
@@ -531,7 +583,6 @@
 
   function renderAnnoList() {
     $annoList.innerHTML = "";
-    $annoSidebarTitle.textContent = "批注 · " + annoCurrentFile;
     applyAnnoSidebarVisibility();
     if (!annoEntries.length) {
       $annoEmpty.hidden = false;
@@ -637,7 +688,7 @@
       // Inline fallback (yellow with alpha) so a fetch failure still
       // highlights something instead of leaving raw yellow. The fetch
       // will retry on every subsequent iframe load until it succeeds.
-      _markStyleText = "mark[data-anno-id]{background:rgba(255,196,0,.32);border-radius:2px;padding:0 1px;cursor:pointer;}";
+      _markStyleText = "mark[data-anno-id]{background:rgba(255,196,0,.45);border-radius:2px;padding:0 1px;cursor:pointer;}";
       fetch("/anno-marks.css").then(function (r) {
         return r.ok ? r.text() : null;
       }).then(function (txt) {

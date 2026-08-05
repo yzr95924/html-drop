@@ -224,3 +224,59 @@ def test_popover_renders_annotation_via_textcontent():
     viewer = (UI_DIR / "anno-viewer.js").read_text(encoding="utf-8")
     assert "$popQuote.textContent" in app and "$popComment.textContent" in app
     assert "$popQuote.textContent" in viewer and "$popComment.textContent" in viewer
+
+
+# --- sidebar push-layout: open panel must never cover right-edge controls ---
+
+
+def test_open_sidebar_pushes_page_instead_of_overlaying():
+    """Regression: the fixed full-height panel used to sit ON TOP of the
+    right-edge controls (大纲 toggle, iframe scrollbar, header actions).
+    While open it must push the page left via body.anno-sidebar-open, with
+    the push distance sharing the panel width var so the two can't drift."""
+    css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+    app = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    assert "body.anno-sidebar-open" in css
+    assert "margin-right: var(--sidebar-w)" in css
+    assert "width: var(--sidebar-w)" in css
+    assert '"anno-sidebar-open"' in app
+
+
+def test_anno_mode_panel_stays_foldable():
+    """Regression: anno mode must not force the panel open with the collapse
+    button hidden — that left NO way to uncover the right-edge buttons short
+    of exiting anno mode. The fold stays user-controlled in both modes (anno
+    mode merely auto-OPENS on entry via setAnnoCollapsed(false))."""
+    app = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    assert "annoCollapse.hidden" not in app
+    assert "wantVisible = relevant && !annoCollapsed" in app
+
+
+# --- browser-side HTML deletion (anno mode: per-row delete button) ---
+
+
+def test_app_js_deletes_html_in_anno_mode():
+    """In annotation mode the file table offers a per-row delete that hits
+    DELETE /api/files/<name> with the anno session cookie — the browser's
+    only HTML write path (read mode stays read-only). Mirrors the server's
+    cookie+CSRF auth on the same route; a destructive click is confirmed
+    first so a stray click can't wipe a document."""
+    app = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    assert "deleteFile" in app
+    assert "window.confirm" in app
+    assert 'method: "DELETE"' in app
+
+
+def test_app_js_delete_button_visibility_follows_anno_mode():
+    """The per-row delete button is always rendered and shown/hidden via a
+    body.anno-mode class (toggled in setMode), NOT gated at render time by
+    mode. loadFiles runs once on page load when mode is still 'read', and
+    setMode doesn't re-render the table — so render-time gating would make
+    the button never appear. (Regression: the first cut wrapped the button
+    in `if (mode === "anno")` inside loadFiles, so it never showed.)"""
+    app = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    css = (UI_DIR / "style.css").read_text(encoding="utf-8")
+    assert "row-delete" in app
+    assert '"anno-mode"' in app
+    assert "row-delete" in css
+    assert "anno-mode" in css
