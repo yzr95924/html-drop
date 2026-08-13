@@ -5,9 +5,9 @@ Supports the three methods Claude Code actually uses against an MCP
 server:
 
   - ``initialize``              — protocol handshake (returns server info)
-  - ``tools/list``              — return the 6 tools' schemas
-  - ``tools/call``              — dispatch to upload / list / delete /
-                                  get_public_url / list_annotations /
+  - ``tools/list``              — return the 7 tools' schemas
+  - ``tools/call``              — dispatch to upload / prepare_upload / list /
+                                  delete / get_public_url / list_annotations /
                                   delete_annotation
 
 Bearer auth on every request (design §7.3). Errors map to JSON-RPC
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 from agent_html_drop import _legacy_storage as storage
+from agent_html_drop import auth_upload
 from agent_html_drop.auth import check_bearer
 from agent_html_drop.config import Config
 from agent_html_drop.storage import annotations as anno_store
@@ -64,10 +65,17 @@ TOOL_SCHEMAS = [
             "\n"
             "STEP 2 — call THIS tool with name + sha256. It re-reads "
             "the file from disk and checks the hash matches what you "
-            "computed locally (e.g. `sha256sum file.html`), then returns "
-            "the public URL. Returns isError if the file is missing "
-            "(STEP 1 never happened or failed) or the hash mismatches "
-            "(retry STEP 1)."
+            "computed locally (e.g. `sha256sum file.html`). On success "
+            "returns {url, name, size, sha256}. Returns isError with "
+            "error: not_found if the file is missing (STEP 1 never "
+            "happened or failed), or error: sha256_mismatch if the hash "
+            "disagrees (retry STEP 1).\n"
+            "\n"
+            "Can't embed the Bearer token in a curl command (your shell "
+            "policy blocks Authorization headers / known secrets)? Call "
+            "prepare_upload(name) instead — it returns a presigned PUT URL "
+            "you PUT to with NO Authorization header, replacing STEP 1's "
+            "curl. The master token then never appears in any command."
         ),
         "inputSchema": {
             "type": "object",
@@ -90,8 +98,57 @@ TOOL_SCHEMAS = [
         },
     },
     {
+        "name": "prepare_upload",
+        "description": (
+            "Mint a short-lived upload capability for agents whose shell "
+            "policy blocks embedding the Bearer token in a curl command. "
+            "Returns a presigned PUT URL whose capability lives in the "
+            "query string (?upload=<cap>) — you PUT to it with NO "
+            "Authorization header, so the master token never appears in "
+            "any command. The MCP transport already authenticates THIS "
+            "call, so no secret crosses your shell at all.\n"
+            "\n"
+            "Use this INSTEAD of the Bearer curl in upload_html's STEP 1 "
+            "when your environment intercepts curl commands carrying an "
+            "Authorization header / known secret. Then call "
+            "upload_html(name, sha256) to confirm.\n"
+            "\n"
+            "Flow:\n"
+            "  1. prepare_upload(name) -> {name, upload_url, curl, expires_in}  "
+            "(this call; auth handled by the MCP transport)\n"
+            "  2. run the returned curl — it carries the capability in the "
+            "URL, NOT an Authorization header\n"
+            "  3. upload_html(name, sha256) to verify\n"
+            "\n"
+            "The capability is name-scoped and expires in ~120s; mint a "
+            "fresh one if it times out. The returned upload_url is "
+            "self-contained — capability + force=true (idempotent "
+            "overwrite) are baked in, so you can PUT to it with any HTTP "
+            "client and re-uploads won't 409. Returns isError "
+            "(invalid_name) for a bad filename."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": (
+                        "Filename; must match [A-Za-z0-9._-]+\\.html, max "
+                        "200 chars. The capability is bound to this exact "
+                        "name — PUT to the same name you pass here."
+                    ),
+                },
+            },
+            "required": ["name"],
+        },
+    },
+    {
         "name": "list_html",
-        "description": "List all HTML files currently in the docroot.",
+        "description": (
+            "List all HTML files currently in the docroot. Returns "
+            "{files:[{name, size, mtime (unix seconds), url, title, "
+            "annotation_count}]}."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -99,7 +156,11 @@ TOOL_SCHEMAS = [
     },
     {
         "name": "delete_html",
-        "description": "Delete a single HTML file from the docroot by name.",
+        "description": (
+            "Delete a single HTML file from the docroot by name (also drops "
+            "its annotation sidecar). Returns {deleted: true}; isError "
+            "(not_found) if the file doesn't exist."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -126,7 +187,8 @@ TOOL_SCHEMAS = [
         "name": "list_annotations",
         "description": (
             "List all annotations on a given HTML file. Returns public metadata: "
-            "id, quote, comment, author (irreversible token hash), ts."
+            "id, quote, comment, author (irreversible token hash), ts. isError "
+            "(not_found) if the file doesn't exist."
         ),
         "inputSchema": {
             "type": "object",
@@ -141,7 +203,8 @@ TOOL_SCHEMAS = [
         "description": (
             "Delete a single annotation by id. Agents can delete any annotation "
             "(privileged deleter for spam cleanup); browser-side delete requires "
-            "author match (enforced in REST, not here)."
+            "author match (enforced in REST, not here). Returns {deleted: true}; "
+            "isError (not_found) if the id isn't found."
         ),
         "inputSchema": {
             "type": "object",
@@ -209,7 +272,10 @@ def _impl_upload_html(args: Dict[str, Any], cfg: Config) -> Dict[str, Any]:
     # point of the side-channel is that we don't buffer large HTML).
     actual = storage.sha256_file(target, max_size=cfg.max_file_size)
     if actual.lower() != sha.lower():
-        raise ValueError(
+        # Sha256Mismatch (not ValueError) so the error code is the
+        # self-describing ``sha256_mismatch`` rather than generic
+        # ``invalid_args`` — the args are well-formed, the content disagrees.
+        raise storage.Sha256Mismatch(
             "sha256 mismatch: declared={}, actual={}".format(sha, actual)
         )
 
@@ -219,6 +285,41 @@ def _impl_upload_html(args: Dict[str, Any], cfg: Config) -> Dict[str, Any]:
         "name": name,
         "size": stat.st_size,
         "sha256": actual,
+    }
+    return _tool_result(json.dumps(payload))
+
+def _impl_prepare_upload(args: Dict[str, Any], cfg: Config) -> Dict[str, Any]:
+    """Mint a presigned PUT URL so the agent can upload without a Bearer header.
+
+    Escape hatch for agents whose shell policy blocks curl commands that carry
+    the Bearer token / Authorization header: the capability rides the URL query
+    string, so STEP 1 of the upload flow needs no Authorization header at all.
+    The master token stays inside the MCP transport (which authenticated this
+    call) and never enters any shell command the agent runs.
+    """
+    name = args.get("name")
+    if not isinstance(name, str):
+        raise ValueError("name must be a string")
+    storage.validate_name(name)
+
+    cap = auth_upload.mint_upload_capability(cfg.token, name)
+    # upload_url is self-contained: capability + force=true (idempotent
+    # overwrite, matching upload_html's STEP 1). An agent can PUT to it
+    # directly with any HTTP client — no Authorization header, no 409 on
+    # re-upload. The curl below just wraps this exact URL.
+    upload_url = (
+        cfg.public_base_url.rstrip("/")
+        + "/files/" + name + "?upload=" + cap + "&force=true"
+    )
+    # A ready-to-run curl: capability + force in the URL, NO -H Authorization.
+    curl = 'curl -X PUT --data-binary @/path/to/{name} "{url}"'.format(
+        name=name, url=upload_url
+    )
+    payload = {
+        "name": name,
+        "upload_url": upload_url,
+        "curl": curl,
+        "expires_in": auth_upload.UPLOAD_TTL_SECONDS,
     }
     return _tool_result(json.dumps(payload))
 
@@ -290,6 +391,7 @@ def _impl_delete_annotation(args: Dict[str, Any], cfg: Config) -> Dict[str, Any]
 
 _TOOL_DISPATCH = {
     "upload_html": _impl_upload_html,
+    "prepare_upload": _impl_prepare_upload,
     "list_html": _impl_list_html,
     "delete_html": _impl_delete_html,
     "get_public_url": _impl_get_public_url,

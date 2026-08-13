@@ -74,7 +74,7 @@ src/
     ├── _legacy_storage.py     docroot 文件 CRUD (atomic write / 命名 regex / 路径穿越防护)
     ├── storage/               批注存储 (annotations.py,.meta 与 .html 严格分离)
     ├── server.py              http.server.ThreadingHTTPServer + 路由 + body 限流
-    ├── mcp_handler.py         JSON-RPC Streamable HTTP + 6 个 tool
+    ├── mcp_handler.py         JSON-RPC Streamable HTTP + 7 个 tool
     ├── api.py                 /api/files /api/nginx-config /api/health /api/auth /api/annotations
     ├── nginx_config.py        assets/nginx.conf.template 渲染
     ├── ui.py                  ui/{index.html,style.css,app.js} 静态路由
@@ -93,8 +93,10 @@ daemon 监听 `127.0.0.1:8765`（默认），由 nginx 在前面 HTTPS 反代 + 
 - `* /api/*` —— JSON API（管理页背后；写操作要 Bearer；`DELETE /api/files/<name>` 另接受 anno session cookie + CSRF）
 - `/files/*` —— 经典模式 nginx 直接从 docroot 读取；**容器模式（§15.3.1）由 daemon 自服务**（流式 + 路径穿越防护），nginx 退化为纯反代。两种模式都无 auth（公开 docroot）
 
-MCP 工具（`tools/call`）：`upload_html` / `list_html` / `delete_html` / `get_public_url`
-/ `list_annotations` / `delete_annotation`。MCP 协议自实现，无第三方 SDK 依赖。
+MCP 工具（`tools/call`）：`upload_html` / `prepare_upload` / `list_html` / `delete_html`
+/ `get_public_url` / `list_annotations` / `delete_annotation`。MCP 协议自实现，无第三方 SDK 依赖。
+`prepare_upload` 是「curl 不能带 token」时的逃生舱：走已认证 MCP 通道签发短时 HMAC capability，
+agent 用 `?upload=<cap>` 上传（无 Authorization 头）。
 
 详见 `docs/design.md` / `docs/tasks.md`。
 

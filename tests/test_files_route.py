@@ -12,6 +12,7 @@ import threading
 import pytest
 
 from agent_html_drop import api as api_mod
+from agent_html_drop import auth_upload
 from agent_html_drop import server as srv
 from agent_html_drop.config import Config
 
@@ -399,3 +400,110 @@ def test_put_uses_case_insensitive_existing_target(http_with_files):
     # DESIGN.HTML is gone (case-preserving overwrite), no design.html added.
     assert not (docroot / "Design.HTML").exists()
     assert (docroot / "design.html").read_bytes() == b"new"
+
+
+# --- PUT /files/<name> with ?upload=<cap> capability (no Bearer) -------------
+#
+# Escape hatch for agents whose shell policy blocks embedding the Bearer token
+# in a curl command. The agent mints a short-lived, name-scoped capability via
+# the authenticated MCP tool prepare_upload, then PUTs with the capability in
+# the query string — no Authorization header at all. The master token never
+# appears in any command. Capability logic itself is unit-checked via the
+# round-trip below + the negative cases (expired / wrong name / tampered).
+
+def _cap(name, *, ttl=auth_upload.UPLOAD_TTL_SECONDS, token=TOKEN):
+    return auth_upload.mint_upload_capability(token, name, ttl=ttl)
+
+
+def test_put_with_capability_no_bearer_succeeds(http_with_files):
+    http, _, docroot = http_with_files
+    body = b"<html><body>cap</body></html>"
+    status, _, data = _put(
+        http, "/files/design.html?upload=" + _cap("design.html"), body, auth=None,
+    )
+    assert status == 201
+    payload = json.loads(data)
+    assert payload["name"] == "design.html"
+    assert payload["sha256"] == hashlib.sha256(body).hexdigest()
+    assert (docroot / "design.html").read_bytes() == body
+
+
+def test_put_capability_round_trips_via_get(http_with_files):
+    http, _, _ = http_with_files
+    body = b"<html>cap-rt</html>"
+    status, _, _ = _put(
+        http, "/files/x.html?upload=" + _cap("x.html"), body, auth=None,
+    )
+    assert status == 201
+    g_status, _, g_data = _get(http, "/files/x.html")
+    assert g_status == 200 and g_data == body
+
+
+def test_put_capability_with_force_overwrites(http_with_files):
+    http, _, docroot = http_with_files
+    (docroot / "design.html").write_bytes(b"first")
+    status, _, _ = _put(
+        http, "/files/design.html?upload=" + _cap("design.html") + "&force=true",
+        b"second", auth=None,
+    )
+    assert status == 201
+    assert (docroot / "design.html").read_bytes() == b"second"
+
+
+def test_put_expired_capability_returns_401(http_with_files):
+    http, _, _ = http_with_files
+    status, _, _ = _put(
+        http, "/files/a.html?upload=" + _cap("a.html", ttl=-10),
+        b"<html>x</html>", auth=None,
+    )
+    assert status == 401
+
+
+def test_put_capability_wrong_name_returns_401(http_with_files):
+    """A capability minted for one name must not authorize another."""
+    http, _, _ = http_with_files
+    status, _, _ = _put(
+        http, "/files/b.html?upload=" + _cap("a.html"),
+        b"<html>x</html>", auth=None,
+    )
+    assert status == 401
+
+
+def test_put_tampered_capability_returns_401(http_with_files):
+    http, _, _ = http_with_files
+    cap = _cap("a.html")
+    b64, _, sig = cap.rpartition(".")
+    tampered = b64 + "." + ("0" * len(sig))
+    status, _, _ = _put(
+        http, "/files/a.html?upload=" + tampered, b"<html>x</html>", auth=None,
+    )
+    assert status == 401
+
+
+def test_put_bad_capability_value_returns_401(http_with_files):
+    http, _, _ = http_with_files
+    status, _, _ = _put(
+        http, "/files/a.html?upload=garbage", b"<html>x</html>", auth=None,
+    )
+    assert status == 401
+
+
+def test_put_capability_wrong_token_returns_401(http_with_files):
+    """A capability minted with a different token must not validate."""
+    http, _, _ = http_with_files
+    status, _, _ = _put(
+        http, "/files/a.html?upload=" + _cap("a.html", token="y" * 64),
+        b"<html>x</html>", auth=None,
+    )
+    assert status == 401
+
+
+def test_put_invalid_capability_falls_back_to_bearer(http_with_files):
+    """A bad capability does not disable Bearer — capability is an alternative
+    auth, not a replacement. Preserves backward compat for clients sending both."""
+    http, _, _ = http_with_files
+    # ?upload=garbage would 401 on its own, but a valid Bearer still authenticates.
+    status, _, _ = _put(
+        http, "/files/a.html?upload=garbage", b"<html>x</html>",
+    )  # default auth=TOKEN -> Bearer present
+    assert status == 201

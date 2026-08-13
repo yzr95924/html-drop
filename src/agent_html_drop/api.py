@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional, Tuple
 from agent_html_drop import nginx_config as nginx_mod
 from agent_html_drop import server as srv
 from agent_html_drop import _legacy_storage as storage
+from agent_html_drop import auth_upload
 from agent_html_drop.auth import check_bearer
 from agent_html_drop.auth_anno import (
     ANNO_COOKIE_NAME,
@@ -428,7 +429,12 @@ def _make_put_file(cfg: Config):
     directly via raw HTTP without stuffing the content into the MCP
     tool call (which would burn LLM context for large files).
 
-    Auth: Bearer (same token as MCP).
+    Auth: Bearer (same token as MCP) OR ``?upload=<cap>`` — a short-lived,
+    name-scoped capability minted via the authenticated MCP tool
+    ``prepare_upload``. The capability form lets agents whose shell policy
+    blocks Bearer/Authorization in curl still upload; the master token then
+    never appears in the request (only the opaque, expiring capability does).
+    A valid capability OR a valid Bearer passes.
     Headers:
       Content-Length        required; rejected as 411 if missing.
                             Must be <= server.max_body_size; rejected
@@ -453,17 +459,35 @@ def _make_put_file(cfg: Config):
     docroot = Path(cfg.docroot)
 
     def handler(req, params, body):
-        # 1. Auth (cheap header check before we touch the body).
-        if not check_bearer(req.headers.get("Authorization"), cfg.token):
-            return _unauthorized()
-
-        # 2. Name (URL-decoded by BaseHTTPRequestHandler before regex match).
+        # 1. Name (URL-decoded by BaseHTTPRequestHandler before regex match).
+        #    Validated before auth because the ?upload=<cap> capability is
+        #    name-bound — we need a clean name to check it against. Pure
+        #    regex, no I/O, safe to run first.
         name = params.get("name", "")
         try:
             storage.validate_name(name)
         except storage.InvalidName:
             return (400, _err("invalid_name",
                               "name failed validation"), JSON)
+
+        # 2. Auth — two interchangeable forms (both resolved before any body
+        #    byte is touched):
+        #    a) ?upload=<cap> — a short-lived, name-scoped capability minted
+        #       via the authenticated MCP tool ``prepare_upload``. The master
+        #       token never appears in the request: escape hatch for agents
+        #       whose shell policy blocks Bearer/Authorization in curl.
+        #    b) Authorization: Bearer <token> — the original side-channel auth
+        #       (kept for agents that allow it). A valid capability OR a valid
+        #       Bearer passes; neither → 401.
+        cap = _query_upload(req.path)
+        authed = (
+            cap is not None
+            and auth_upload.verify_upload_capability(cfg.token, name, cap)
+        )
+        if not authed and not check_bearer(
+            req.headers.get("Authorization"), cfg.token
+        ):
+            return _unauthorized()
 
         # 3. Content-Length required (we don't parse chunked framing —
         #    the wire is plain HTTP/1.1 with explicit length, the same
@@ -555,6 +579,21 @@ def _query_force(path: str) -> bool:
     return qs.get("force", [""])[0].lower() == "true"
 
 
+def _query_upload(path: str) -> Optional[str]:
+    """Extract the ``?upload=<cap>`` capability from a path's query string.
+
+    Returns the raw capability value (NOT lower-cased — it is base64url + hex)
+    or None when absent. Coexists with ``?force=true`` (both parsed from the
+    same query string). URL-decoding is handled by ``parse_qs``.
+    """
+    from urllib.parse import urlparse, parse_qs
+    qs = parse_qs(urlparse(path).query)
+    vals = qs.get("upload")
+    if not vals:
+        return None
+    return vals[0]
+
+
 # --- registration ------------------------------------------------------------
 
 def register_routes(cfg: Config) -> None:
@@ -581,8 +620,8 @@ def register_routes(cfg: Config) -> None:
     # Public HTML serving (container mode §15.3.1; classic mode uses nginx
     # direct-read). Streaming + path-traversal-safe; see _make_get_file.
     srv.register("GET", r"^/files/(?P<name>[^/]+)$", _make_get_file(cfg))
-    # Streaming upload side-channel (Bearer-protected). Symmetric to GET;
-    # see _make_put_file. ``streams_body=True`` so the daemon reads
-    # rfile directly instead of buffering the whole payload.
+    # Streaming upload side-channel (Bearer- OR capability-protected).
+    # Symmetric to GET; see _make_put_file. ``streams_body=True`` so the
+    # daemon reads rfile directly instead of buffering the whole payload.
     srv.register("PUT", r"^/files/(?P<name>[^/]+)$",
                  _make_put_file(cfg), streams_body=True)

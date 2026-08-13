@@ -45,7 +45,9 @@ class TooLarge(StorageError):
 
 
 class Sha256Mismatch(StorageError):
-    """Body hash doesn't match the Content-SHA256 header the client sent."""
+    """A SHA-256 comparison failed — either the PUT stream's body vs its
+    Content-SHA256 header, or the on-disk file vs the hash the MCP
+    ``upload_html`` caller declared. Maps to ``error: sha256_mismatch``."""
 
 
 class DocrootUnwritable(StorageError):

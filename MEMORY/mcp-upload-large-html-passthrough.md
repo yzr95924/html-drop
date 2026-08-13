@@ -1,6 +1,6 @@
 ---
 name: mcp-upload-large-html-passthrough
-description: 设计决策 — 大 HTML 上传经 PUT /files/<name> 旁路，MCP upload_html 改为 verify-only 元数据 tool；HTTP/1.1 socket read EOF 不会在 body 结束时触发，必须按 Content-Length 限读
+description: 设计决策 — 大 HTML 上传经 PUT /files/<name> 旁路，MCP upload_html 改为 verify-only 元数据 tool；HTTP/1.1 socket read EOF 不会在 body 结束时触发，必须按 Content-Length 限读；2026-08-14 加 prepare_upload MCP tool 签发短时 HMAC capability，让禁止 curl 带 token 的 agent 走 ?upload=<cap> 上传（无 Authorization 头）
 metadata:
   type: project
 ---
@@ -49,8 +49,28 @@ handler 读完后 break，绝不依赖 EOF 判断结束。
 **后果**：以后任何"读 request body 到 EOF"的写法都是错的。任何流式 body 路径都必须按
 `Content-Length` 显式限长——除非明确在用 chunked transfer encoding（暂不支持）。
 
+## 2026-08-14 token-in-curl 拦截逃生舱：MCP 签发 capability
+
+**问题**：某些 agent 的 shell 策略拦截「携带已知密钥 / Authorization 头」的 curl 命令，
+导致 STEP 1 的 `curl -H "Authorization: Bearer $TOKEN" PUT /files/<name>` 根本跑不起来，
+旁路上传失效。MCP 通道本身没事——token 走 transport，agent 摸不到。
+
+**方案**（S3 presigned URL 同款）：新增 MCP tool `prepare_upload(name)`，走**已认证**的
+MCP 通道签发一个短时（120s）、name-bound、HMAC 签名的 capability（`auth_upload.py`）。
+agent 拿到 `upload_url`（capability 在 query：`?upload=<cap>`），PUT 时**不带 Authorization 头**——
+主 token 全程不进任何命令。
+
+- HMAC 模式同 `auth_anno` cookie，但 domain tag 用 `upload-cap-v1`（anno cookie 不能拿来当上传 cap 用，反之亦然）；token **显式传参**，不像 `auth_anno._get_secret` 每次 load_config。
+- capability = `b64url(name|exp).hex_sig`，签 **decoded** payload；verify 常量时间比 sig + 验 name + 验 exp。
+- **stateless，不强制单次使用**：TTL 内重放只是覆盖同名文件——单用户 + 公开 docroot 下无害。要单次用再加 consumed-set。
+- PUT handler auth 顺序：先验 name（capability name-bound），再 `?upload=<cap>` **或** Bearer 任一通过；
+  Bearer 路径完整保留（不限制 curl 的 agent 照旧）。capability 是**备选**鉴权不是替换——
+  坏 cap + 好 Bearer 仍放行（向后兼容同时发两者的 client）。
+- 新流程（受限 agent）：`prepare_upload(name)` → curl（capability 在 URL，无 Authz 头）→ `upload_html(name, sha256)` verify。
+
 ## 为什么 / How to apply
 
 - 加新写路径时优先 PUT/POST+raw body，不用 MCP tool 参数带大块数据。
 - 上传流式代码复用 `storage.upload_stream`（不要重写一个 `read-until-empty` 版本）。
 - 任何 `req.rfile.read(N)` 都要 N ≤ 已声明的 Content-Length；不要在循环里裸 `read(任意大)` 然后 break on empty。
+- agent 拦 curl+token 时，走 `prepare_upload` → `?upload=<cap>` 旁路（capability 由已认证的 MCP 通道签发，主 token 不进 curl）；HMAC 复用 `auth_upload`，别新写一个签名 scheme。

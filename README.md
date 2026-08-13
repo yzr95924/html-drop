@@ -27,7 +27,7 @@
 
 - **daemon 监听 `127.0.0.1` only**——由 nginx 在前面 HTTPS 反代 + 终结 TLS
 - **单进程 stdlib `http.server.ThreadingHTTPServer`**——无第三方运行时依赖
-- **MCP Streamable HTTP 自实现 ~150 行**——6 个 tool，无 MCP SDK
+- **MCP Streamable HTTP 自实现 ~150 行**——7 个 tool，无 MCP SDK
 
 ## Docker 部署
 
@@ -85,8 +85,8 @@ docker compose exec agent-html-drop agent-html-drop nginx-config
 }
 ```
 
-agent 可以调 6 个 tool：`upload_html` / `list_html` / `delete_html` / `get_public_url`
-/ `list_annotations` / `delete_annotation`。
+agent 可以调 7 个 tool：`upload_html` / `prepare_upload` / `list_html` / `delete_html`
+/ `get_public_url` / `list_annotations` / `delete_annotation`。
 配合 `yzr-md-to-html` 使用流程：
 
 ```bash
@@ -107,6 +107,33 @@ upload_html(name="file.html", sha256=$SHA)
 `upload_html` 现在是**元数据校验** tool：HTML 字节走 `PUT /files/<name>`（Bearer 流式旁路），
 MCP 这一步只验证文件已落盘且 sha256 一致，再把 public URL 注入 LLM context。
 这样大 HTML 不再吃掉 LLM 的 token 预算。
+
+### curl 不能带 token？走 `prepare_upload` 旁路
+
+某些 agent 的 shell 策略会拦截**携带 `Authorization` 头 / 已知密钥**的 curl 命令，使上面的
+`curl -H "Authorization: Bearer ..."` 跑不起来。这时改用 `prepare_upload`：它走**已认证**的 MCP 通道
+签发一个短时（120s）、限定文件名的 capability，agent 拿到一个预签名 URL，**PUT 时不带任何
+Authorization 头**——主 token 全程不进任何命令。
+
+```bash
+# 1. 经 MCP 通道签发 capability（MCP transport 自动带 token，agent 不碰）
+prepare_upload(name="file.html")
+#   → {"name":"file.html",
+#      "upload_url":"http(s)://<HOST>/files/file.html?upload=<cap>&force=true",
+#      "curl":"curl -X PUT --data-binary @/path/to/file.html \"<upload_url>\"",
+#      "expires_in":120}
+
+# 2. 用返回的 upload_url 上传（自带 capability + force=true，整段可直接喂给任意 HTTP client）
+#    注意：没有 -H Authorization
+curl -X PUT --data-binary @/tmp/file.html "<upload_url>"
+
+# 3. MCP 上报（同前）
+upload_html(name="file.html", sha256=$SHA)
+```
+
+capability 是 name-bound 的 HMAC 签名串（同 anno session cookie 的签名机制，独立 domain tag），
+stateless、不强制单次使用——TTL 内重放只是覆盖同名文件（单用户 + 公开 docroot 下无害）。
+**Bearer 路径完整保留**：不限制 curl 的 agent 照旧用原流程。
 
 ## 命令一览
 

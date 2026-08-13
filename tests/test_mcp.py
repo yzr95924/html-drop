@@ -141,12 +141,15 @@ def test_initialize_returns_server_info(mcp_server):
     assert payload["result"]["capabilities"]["tools"] == {}
 
 
-def test_tools_list_returns_six_tools(mcp_server):
+def test_tools_list_returns_seven_tools(mcp_server):
     http, _, _ = mcp_server
     status, payload = _rpc(http, "tools/list")
     assert status == 200
     names = sorted(t["name"] for t in payload["result"]["tools"])
-    assert names == ["delete_annotation", "delete_html", "get_public_url", "list_annotations", "list_html", "upload_html"]
+    assert names == [
+        "delete_annotation", "delete_html", "get_public_url",
+        "list_annotations", "list_html", "prepare_upload", "upload_html",
+    ]
 
 
 def test_tools_list_advertises_input_schemas(mcp_server):
@@ -253,7 +256,7 @@ def test_upload_html_sha256_mismatch(mcp_server):
     })
     assert payload["result"]["isError"] is True
     inner = json.loads(payload["result"]["content"][0]["text"])
-    assert inner["error"] == "invalid_args"
+    assert inner["error"] == "sha256_mismatch"
     assert "sha256 mismatch" in inner["message"]
 
 
@@ -295,6 +298,94 @@ def test_upload_html_unknown_tool(mcp_server):
     assert payload["result"]["isError"] is True
     inner = json.loads(payload["result"]["content"][0]["text"])
     assert inner["error"] == "unknown_tool"
+
+
+# --- tools/call: prepare_upload (token-less PUT escape hatch) ----------------
+#
+# prepare_upload mints a short-lived, name-scoped capability via the already-
+# authenticated MCP transport, so agents whose shell policy blocks Bearer in
+# curl can still upload: the capability rides the URL query string, no
+# Authorization header anywhere. See auth_upload + api._make_put_file.
+
+def test_prepare_upload_returns_presigned_url(mcp_server):
+    """prepare_upload -> {upload_url with ?upload=<cap>, curl (no Authz), expires_in}."""
+    http, _, _ = mcp_server
+    status, payload = _rpc(http, "tools/call", {
+        "name": "prepare_upload",
+        "arguments": {"name": "design.html"},
+    })
+    assert status == 200
+    assert payload["result"]["isError"] is False
+    inner = json.loads(payload["result"]["content"][0]["text"])
+    assert inner["name"] == "design.html"
+    assert inner["expires_in"] == 120
+    url = inner["upload_url"]
+    assert url.startswith("https://notes.example.com/files/design.html?upload=")
+    # upload_url is self-contained: capability + force=true baked in, so a
+    # non-curl HTTP client can PUT to it directly without a 409 on re-upload.
+    assert url.endswith("&force=true")
+    assert "?upload=" in url and "&force=true" in url
+    # The ready-made curl must NOT carry an Authorization header — that's the
+    # whole point of the escape hatch.
+    assert inner["curl"].startswith("curl -X PUT --data-binary ")
+    assert "Authorization:" not in inner["curl"]
+
+
+def test_prepare_upload_invalid_name(mcp_server):
+    http, _, _ = mcp_server
+    status, payload = _rpc(http, "tools/call", {
+        "name": "prepare_upload",
+        "arguments": {"name": "bad name.html"},
+    })
+    assert payload["result"]["isError"] is True
+    inner = json.loads(payload["result"]["content"][0]["text"])
+    assert inner["error"] == "invalid_name"
+
+
+def test_prepare_upload_enables_tokenless_put_round_trip(mcp_server):
+    """End-to-end: prepare_upload -> PUT with the returned URL (NO Bearer) ->
+    upload_html verify. Decisive property: the PUT carries no token."""
+    srv_, cfg, docroot = mcp_server
+    body = b"<html><body>tokenless</body></html>"
+    sha = hashlib.sha256(body).hexdigest()
+
+    # 1. Mint a capability via the authenticated MCP channel.
+    _, payload = _rpc(srv_, "tools/call", {
+        "name": "prepare_upload",
+        "arguments": {"name": "design.html"},
+    })
+    upload_url = json.loads(
+        payload["result"]["content"][0]["text"]
+    )["upload_url"]
+    # upload_url is absolute https; rewrite to the loopback test server
+    # (the path + query is what matters — the capability is in the query).
+    path = upload_url.split("https://notes.example.com", 1)[1]
+
+    # 2. PUT with NO Authorization header at all — capability in the query.
+    host, port = srv_.server_address
+    conn = http.client.HTTPConnection(host, port, timeout=2)
+    try:
+        conn.request("PUT", path, body=body, headers={
+            "Content-Length": str(len(body)),
+            # Intentionally NO Authorization header.
+        })
+        r = conn.getresponse()
+        assert r.status == 201
+        put_payload = json.loads(r.read())
+        assert put_payload["sha256"] == sha
+    finally:
+        conn.close()
+    assert (docroot / "design.html").read_bytes() == body
+
+    # 3. Verify via upload_html (the normal confirmation step).
+    status, payload = _rpc(srv_, "tools/call", {
+        "name": "upload_html",
+        "arguments": {"name": "design.html", "sha256": sha},
+    })
+    assert payload["result"]["isError"] is False
+    inner = json.loads(payload["result"]["content"][0]["text"])
+    assert inner["sha256"] == sha
+    assert inner["url"] == "https://notes.example.com/files/design.html"
 
 
 # --- tools/call: list_html ---------------------------------------------------
