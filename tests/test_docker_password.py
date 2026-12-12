@@ -53,8 +53,15 @@ def test_release_gates_run_tests_and_real_smoke():
     assert workflow.index("pre-publish container smoke") < publish_at
     assert workflow.index("post-publish smoke") > publish_at
     smoke = (ROOT / "scripts" / "docker-smoke.sh").read_text(encoding="utf-8")
-    for marker in ("-X PUT", "/annotations", "docker restart", "SMOKE_PASSWORD_NEW"):
+    for marker in (
+        "-X PUT",
+        "/annotations",
+        "docker restart",
+        "SMOKE_PASSWORD_NEW",
+        "WORK_DIR",
+    ):
         assert marker in smoke
+    assert "> \"${DATA_DIR}/upload.html\"" not in smoke
 
 
 def test_entrypoint_requires_password_without_logging_or_persisting_it():

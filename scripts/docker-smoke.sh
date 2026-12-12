@@ -23,12 +23,13 @@ SMOKE_PASSWORD='smoke-password-$0123456789abcdef'
 SMOKE_PASSWORD_NEW='rotated-password-$fedcba9876543210'
 BASE_URL="http://127.0.0.1:${HOST_PORT}"
 DATA_DIR="$(mktemp -d)"
-COOKIE_JAR="${DATA_DIR}/cookies.txt"
-COOKIE_HEADERS="${DATA_DIR}/auth.headers"
+WORK_DIR="$(mktemp -d)"
+COOKIE_JAR="${WORK_DIR}/cookies.txt"
+COOKIE_HEADERS="${WORK_DIR}/auth.headers"
 
 cleanup() {
   docker rm -f "$CID" >/dev/null 2>&1 || true
-  rm -rf "$DATA_DIR" 2>/dev/null || true
+  rm -rf "$DATA_DIR" "$WORK_DIR" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -87,26 +88,26 @@ test "$(curl -s -o /dev/null -w '%{http_code}' \
   "${BASE_URL}/api/nginx-config")" = "401"
 
 echo ">> probing raw PUT, integrity and rollback"
-printf '<html><body>upload-v1</body></html>' > "${DATA_DIR}/upload.html"
-UPLOAD_SHA="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "${DATA_DIR}/upload.html")"
+printf '<html><body>upload-v1</body></html>' > "${WORK_DIR}/upload.html"
+UPLOAD_SHA="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "${WORK_DIR}/upload.html")"
 test "$(curl -s -o /dev/null -w '%{http_code}' \
   -X PUT \
   -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
   -H "Content-SHA256: ${UPLOAD_SHA}" \
-  --data-binary "@${DATA_DIR}/upload.html" \
+  --data-binary "@${WORK_DIR}/upload.html" \
   "${BASE_URL}/files/upload.html?force=true")" = "201"
 curl -sf "${BASE_URL}/files/upload.html" | grep -q 'upload-v1'
-printf '<html><body>upload-v2</body></html>' > "${DATA_DIR}/upload.html"
+printf '<html><body>upload-v2</body></html>' > "${WORK_DIR}/upload.html"
 test "$(curl -s -o /dev/null -w '%{http_code}' \
   -X PUT \
   -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
-  --data-binary "@${DATA_DIR}/upload.html" \
+  --data-binary "@${WORK_DIR}/upload.html" \
   "${BASE_URL}/files/upload.html?force=true")" = "201"
 curl -sf "${BASE_URL}/files/upload.html" | grep -q 'upload-v2'
 test "$(curl -s -o /dev/null -w '%{http_code}' \
   -X PUT \
   -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
-  --data-binary "@${DATA_DIR}/upload.html" \
+  --data-binary "@${WORK_DIR}/upload.html" \
   "${BASE_URL}/files/upload.html")" = "409"
 test "$(curl -s -o /dev/null -w '%{http_code}' \
   -X PUT \
@@ -117,16 +118,16 @@ test "$(curl -s -o /dev/null -w '%{http_code}' \
 curl -sf "${BASE_URL}/files/upload.html" | grep -q 'upload-v2'
 
 echo ">> probing agent client"
-printf '<html><body>client-push</body></html>' > "${DATA_DIR}/client.html"
+printf '<html><body>client-push</body></html>' > "${WORK_DIR}/client.html"
 AGENT_HTML_DROP_URL="$BASE_URL" \
 AGENT_HTML_DROP_TOKEN="$SMOKE_PASSWORD" \
-  python3 "${ROOT}/client/html-drop.py" push "${DATA_DIR}/client.html" \
-  > "${DATA_DIR}/client.url"
-grep -q "/files/client.html" "${DATA_DIR}/client.url"
+  python3 "${ROOT}/client/html-drop.py" push "${WORK_DIR}/client.html" \
+  > "${WORK_DIR}/client.url"
+grep -q "/files/client.html" "${WORK_DIR}/client.url"
 curl -sf "${BASE_URL}/files/client.html" | grep -q 'client-push'
 if AGENT_HTML_DROP_URL="$BASE_URL" \
    AGENT_HTML_DROP_TOKEN="$SMOKE_PASSWORD" \
-     python3 "${ROOT}/client/html-drop.py" push "${DATA_DIR}/client.html" \
+     python3 "${ROOT}/client/html-drop.py" push "${WORK_DIR}/client.html" \
        --no-clobber >/dev/null 2>&1; then
   echo "client --no-clobber unexpectedly overwrote an existing file" >&2
   exit 1
@@ -145,24 +146,24 @@ test "$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIE_JAR" \
   "${BASE_URL}/api/auth")" = "204"
 
 echo ">> probing cookie + CSRF annotation write"
-test "$(curl -sS -o "${DATA_DIR}/anno.json" -w '%{http_code}' \
+test "$(curl -sS -o "${WORK_DIR}/anno.json" -w '%{http_code}' \
   -b "$COOKIE_JAR" \
   -H "Origin: ${BASE_URL}" \
   -H "Content-Type: application/json" \
   --data '{"quote":"smoke","comment":"container-note"}' \
   "${BASE_URL}/api/files/client.html/annotations")" = "201"
-grep -q 'container-note' "${DATA_DIR}/anno.json"
+grep -q 'container-note' "${WORK_DIR}/anno.json"
 curl -sf "${BASE_URL}/api/files/client.html/annotations" | grep -q 'container-note'
-if grep -Fq "$SMOKE_PASSWORD" "${DATA_DIR}/anno.json"; then
+if grep -Fq "$SMOKE_PASSWORD" "${WORK_DIR}/anno.json"; then
   echo "password leaked into public annotations" >&2
   exit 1
 fi
 
 echo ">> probing browser HTML deletion"
-printf '<html><body>delete-me</body></html>' > "${DATA_DIR}/delete-me.html"
+printf '<html><body>delete-me</body></html>' > "${WORK_DIR}/delete-me.html"
 curl -sf -X PUT \
   -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
-  --data-binary "@${DATA_DIR}/delete-me.html" \
+  --data-binary "@${WORK_DIR}/delete-me.html" \
   "${BASE_URL}/files/delete-me.html" >/dev/null
 test "$(curl -sS -o /dev/null -w '%{http_code}' \
   -b "$COOKIE_JAR" \
