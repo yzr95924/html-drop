@@ -15,7 +15,7 @@ name: agent-html-drop
 
 services:
   agent-html-drop:
-    image: ghcr.io/yzr95924/agent-html-drop:v0.5.0
+    image: ghcr.io/yzr95924/agent-html-drop:0.5.0
     restart: unless-stopped
     environment:
       # Missing or empty values fail at container startup.

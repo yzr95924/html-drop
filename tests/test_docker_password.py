@@ -23,7 +23,8 @@ def test_compose_profiles_are_separate_and_safe():
     assert 'ALLOW_INSECURE_ANNOTATIONS: "1"' not in production
     assert '"${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL' in production
     assert "\n    build:" not in production
-    assert "ghcr.io/yzr95924/agent-html-drop:v{}".format(VERSION) in production
+    assert "ghcr.io/yzr95924/agent-html-drop:{}".format(VERSION) in production
+    assert ":v{}".format(VERSION) not in production
 
     assert "plain HTTP" in demo
     assert 'ALLOW_INSECURE_ANNOTATIONS: "1"' in demo

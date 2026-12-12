@@ -4,10 +4,9 @@
 # smoke, builds a multi-arch (amd64 + arm64) image, pushes to GitHub
 # Container Registry (ghcr.io), then verifies the published tag.
 #
-# Tag matrix (derived by docker/metadata-action):
-#   vX.Y.Z    immutable, full git tag
+# A Git tag vX.Y.Z produces these image tags via docker/metadata-action:
+#   X.Y.Z     immutable, full semver
 #   X.Y       immutable, floating major.minor
-#   X.Y.Z     immutable, full semver (alias of vX.Y.Z)
 #   latest    mutable, only on default branch
 #   sha-XXXX  immutable, debug
 #
@@ -65,7 +64,6 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}.{{minor}}.{{patch}}
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=short
 

@@ -188,7 +188,7 @@ docker compose down --volumes      # 只清 Compose 匿名卷；bind mount 的 .
 rm -rf ./data                      # 警告：这才真正删除 config 和所有 HTML
 
 # —— 从当前源码构建生产镜像（替代 GHCR 版本）——
-docker build -t ghcr.io/yzr95924/agent-html-drop:v0.5.0 .
+docker build -t ghcr.io/yzr95924/agent-html-drop:0.5.0 .
 docker compose up -d
 
 # —— 状态 / 日志 ——
@@ -252,7 +252,7 @@ git tag v0.5.0
 git push --tags
 
 # 3. 看 CI：https://github.com/yzr95924/agent-html-drop/actions/workflows/release-image.yml
-# 4. 镜像 tag 矩阵：v0.5.0, 0.5, 0.5.0, latest, sha-<short>
+# 4. Git tag v0.5.0 → 镜像 tag 0.5.0, 0.5, latest, sha-<short>
 #    全部指向同一 manifest list（多架构自动挑）
 ```
 

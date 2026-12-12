@@ -847,12 +847,12 @@ agent-html-drop status
 | Registry | GHCR (`ghcr.io/yzr95924/agent-html-drop`) | 与 GitHub repo 绑定；`GITHUB_TOKEN` 内置 `packages:write`；公开包匿名 pull 无硬限 |
 | 受众 | 公开 | README 直接给 `docker compose up` 即可用，无登录门槛 |
 | 触发 | `v*` git tag push | 不可变标签，发布即定型，避免 commit 噪声触发构建浪费 CI 配额 |
-| Tag 矩阵 | `vX.Y.Z` / `X.Y` / `X.Y.Z` / `latest` / `sha-<short>` | `latest` 仅 default branch 上打（防 RC 污染） |
+| Tag 矩阵 | Git `vX.Y.Z` → 镜像 `X.Y.Z` / `X.Y` / `latest` / `sha-<short>` | `latest` 仅 default branch 上打（防 RC 污染） |
 | 架构 | `linux/amd64` + `linux/arm64` | 覆盖 x86 服务器 / Apple Silicon / AWS Graviton |
 | CI | GitHub Actions + `GITHUB_TOKEN` | 零额外 secret；与 repo 同托管；cache 加速 rebuild |
 | 安全/签名 | 暂不加 | Python stdlib SBOM 薄、CVE 面窄；cosign 签名留作 v2 |
 | Dockerfile | 不改 | 官方 `python:3.12-slim` 多架构 + `gosu` 多架构 + shell entrypoint 架构无关 |
-| Compose | 改 `image:`、删 `build:` | 不破坏现有部署（已是发布的 `vX.Y.Z` tag） |
+| Compose | 改 `image:`、删 `build:` | 不破坏现有部署（已是发布的 `X.Y.Z` tag） |
 
 ### 16.2 工作流
 
@@ -868,9 +868,8 @@ push v0.5.0 tag
   ├─ docker/setup-buildx-action@v4
   ├─ docker/login-action@v4 → ghcr.io + GITHUB_TOKEN
   ├─ docker/metadata-action@v6
-  │     ├ type=semver,pattern={{version}}                       → :v0.5.0
+  │     ├ type=semver,pattern={{version}}                       → :0.5.0
   │     ├ type=semver,pattern={{major}}.{{minor}}              → :0.5
-  │     ├ type=semver,pattern={{major}}.{{minor}}.{{patch}}    → :0.5.0
   │     ├ type=raw,value=latest,enable={{is_default_branch}}    → :latest
   │     └ type=sha,format=short                                → :sha-abc1234
   ├─ docker/build-push-action@v7
@@ -896,7 +895,7 @@ push v0.5.0 tag
    agent-html-drop:
 -    image: agent-html-drop:latest
 -    build: .
-+    image: ghcr.io/yzr95924/agent-html-drop:v0.5.0
++    image: ghcr.io/yzr95924/agent-html-drop:0.5.0
 +    # build 故意不放进生产 Compose；本地构建见 README 的 docker build
 ```
 
@@ -912,7 +911,7 @@ push v0.5.0 tag
 加 `SMOKE_IMAGE` 环境变量支持：
 
 - 默认行为不变（`docker build -q -t ahd-smoke:latest .`）——本地开发与 CI pre-publish 自测
-- CI post-publish 设置 `SMOKE_IMAGE=ghcr.io/.../...:vX.Y.Z`，脚本走 `docker pull` 路径
+- CI post-publish 设置 `SMOKE_IMAGE=ghcr.io/.../...:X.Y.Z`，脚本走 `docker pull` 路径
 
 ### 16.5 范围外（v1 不做）
 
@@ -921,7 +920,7 @@ push v0.5.0 tag
 - Trivy CVE 扫描
 - Docker Hub mirror
 - `:edge` 标签（main 分支每次 push 自动 build）
-- `:rc` 系列预发布标签（实际已支持：`v0.2.0-rc.1` tag 会自动产生 `:v0.2.0-rc.1` / `:0.2.0-rc.1` 标签，但不会打 `:latest`）
+- `:rc` 系列预发布标签（`v0.2.0-rc.1` Git tag 产生镜像 `0.2.0-rc.1`，不会打 `:latest`）
 
 任何一项后续单独设计实施，不阻塞 v1 发布。
 
@@ -930,8 +929,8 @@ push v0.5.0 tag
 | 标准 | 测法 |
 |---|---|
 | workflow 文件存在且 YAML 合法 | git push 触发 GitHub Actions schema 校验 |
-| `v0.5.0` tag push 后 GHCR 上有镜像 | push 后访问包页面看到 5 个标签（`v0.5.0` / `0.5` / `0.5.0` / `latest` / `sha-*`） |
-| manifest list 同时支持 amd64 + arm64 | `docker buildx imagetools inspect ghcr.io/yzr95924/agent-html-drop:v0.5.0` 输出含两个平台 |
+| `v0.5.0` tag push 后 GHCR 上有镜像 | push 后访问包页面看到 4 个标签（`0.5.0` / `0.5` / `latest` / `sha-*`） |
+| manifest list 同时支持 amd64 + arm64 | `docker buildx imagetools inspect ghcr.io/yzr95924/agent-html-drop:0.5.0` 输出含两个平台 |
 | post-publish smoke 通过 | workflow 日志显示公开读、密码鉴权、PUT / SHA 回滚、批注写、重启与密码轮换全部通过 |
 | 别人 clone repo + `docker compose up -d` 起得来 | 干净容器 / 干净机器手测（不需要 build） |
 | 现有 pytest 全过 | `pytest` 不变 |
