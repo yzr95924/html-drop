@@ -87,6 +87,24 @@ def test_upload_writes_metadata_and_optional_title(tmp_path):
     assert (docroot / "empty.html").exists()
 
 
+def test_title_is_html_unescaped(tmp_path):
+    # goal: `<title>` entities show as text in the file list
+    # case: upload an HTML whose title contains "&amp;"
+    # checks: the listed title is unescaped
+    docroot = tmp_path / "notes"
+    docroot.mkdir()
+
+    upload(
+        docroot,
+        "q-and-a.html",
+        "<html><head><title>Q&amp;A 汇总</title></head></html>",
+        max_size=10_000,
+    )
+
+    info = list_files(docroot)[0]
+    assert info.title == "Q&A 汇总"
+
+
 def test_upload_rejects_invalid_inputs(tmp_path):
     # goal: invalid destinations and oversized content never reach disk
     # case: bad name, missing/non-directory docroot and too-large content

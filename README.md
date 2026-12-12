@@ -77,11 +77,11 @@ cp client/html-drop-client.py ~/.local/bin/html-drop-client
 chmod +x ~/.local/bin/html-drop-client
 ```
 
-没有仓库时，从 tag 下载（把 `v0.6.1` 换成你要用的版本）：
+没有仓库时，从 tag 下载（把 `v0.6.2` 换成你要用的版本）：
 
 ```bash
 mkdir -p ~/.local/bin
-curl -fsSL https://raw.githubusercontent.com/yzr95924/html-drop/v0.6.1/client/html-drop-client.py -o ~/.local/bin/html-drop-client
+curl -fsSL https://raw.githubusercontent.com/yzr95924/html-drop/v0.6.2/client/html-drop-client.py -o ~/.local/bin/html-drop-client
 chmod +x ~/.local/bin/html-drop-client
 ```
 
@@ -130,7 +130,7 @@ html-drop-client annotation-rm NAME ID                  # 删除指定批注
 2. 在 iframe 中选中文字，填写评论并提交。
 3. 点“退出登录”回到只读。
 
-批注保存在同名 `.meta` sidecar 中，不修改 HTML 文件。HTML 被覆盖后，旧批注仍会保留。如果原引文已经不存在，该批注不会显示高亮。
+批注保存在同名 `.meta` sidecar 中，不修改 HTML 文件。HTML 被覆盖后，旧批注仍会保留。如果原引文已经不存在，该批注不会显示高亮。SVG、MathML 里的文字和导航区（`nav` / `aside`）不参与批注匹配，避免高亮破坏图形、公式和目录的渲染。
 
 浏览器登录后可以删除 HTML，但没有上传入口；agent 可以上传 HTML、删除批注，但不能新增批注。
 

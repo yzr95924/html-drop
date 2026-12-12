@@ -11,6 +11,7 @@ is double-defended: regex blocks ``/`` and ``..``, plus a ``resolve()``-
 based check catches symlinks pointing outside the docroot.
 """
 import hashlib
+import html
 import os
 import re
 from dataclasses import dataclass
@@ -434,5 +435,5 @@ def _parse_title(content: str) -> Optional[str]:
     m = _TITLE_RE.search(content)
     if not m:
         return None
-    title = m.group(1).strip()
+    title = html.unescape(m.group(1)).strip()
     return title or None

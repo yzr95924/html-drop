@@ -107,6 +107,18 @@ def test_highlight_core_contract():
     assert "invalid" in js
 
 
+def test_highlight_skips_svg_mathml_and_nav():
+    # goal: <mark> wrapping never breaks SVG / MathML rendering or TOC chrome
+    # case: management page and public viewer highlight cores
+    # checks: both walkers skip non-HTML text and nav / aside; the viewer
+    # also skips its own panel, which would otherwise highlight its quotes
+    for js in (_js(), _viewer()):
+        assert "http://www.w3.org/2000/svg" in js
+        assert "http://www.w3.org/1998/Math/MathML" in js
+        assert 'closest("nav, aside")' in js
+    assert 'closest("#ahda-panel, #ahda-chip, #ahda-popover")' in _viewer()
+
+
 def test_public_viewer_is_read_only_and_derives_filename():
     # goal: public viewers can read highlights but never mutate annotations
     # case: public page script

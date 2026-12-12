@@ -112,10 +112,23 @@
     return null;
   }
 
+  // An HTML <mark> inside SVG or MathML does not render (annotated glyphs
+  // vanish or reflow), and nav / aside hold chrome such as the TOC.
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var MATHML_NS = "http://www.w3.org/1998/Math/MathML";
+
+  function skipTextNode(node) {
+    var el = node.parentElement;
+    if (!el || el.namespaceURI === SVG_NS || el.namespaceURI === MATHML_NS) return true;
+    if (el.closest && el.closest("#ahda-panel, #ahda-chip, #ahda-popover")) return true;
+    return !!(el.closest && el.closest("nav, aside"));
+  }
+
   function buildTextMap(doc) {
     var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null, false);
     var nodes = [], starts = [], raw = "", prevBlock = null, node;
     while ((node = walker.nextNode())) {
+      if (skipTextNode(node)) continue;
       var block = nearestBlock(node);
       if (prevBlock !== null && block !== prevBlock) raw += " ";
       prevBlock = block;
