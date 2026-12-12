@@ -1,19 +1,6 @@
-/* agent-html-drop — public-page annotation viewer (read-only).
- *
- * Injected server-side into /files/<name>.html ONLY when that file has
- * annotations (see api._inject_viewer). Public visitors get highlights in
- * the text + a click-to-read popover; the full list panel stays folded by
- * default so it never covers the reading column. NO create / edit / delete:
- * writes need the annotation session cookie, which only the management
- * page's token flow can mint. So this script never sends a credential and
- * never calls a write route.
- *
- * The highlight core (buildTextMap / wrapRange / unwrapMarks / …) MIRRORS
- * src/agent_html_drop/ui/app.js on purpose. app.js highlights inside a
- * same-origin sandboxed iframe (the parent DOM-walks it); this script
- * highlights the top-level document it runs in. Same algorithm, two hosts.
- * Kept duplicated rather than shared so the well-tested management page
- * needs no wiring change — if the algorithm drifts, update BOTH.
+/* Read-only annotation viewer injected into annotated public HTML.
+ * It never writes or sends credentials. The highlight core intentionally
+ * mirrors ui/app.js; update both if the algorithm changes.
  */
 (function () {
   "use strict";
@@ -36,12 +23,7 @@
   // (A returning visitor who explicitly opened it still gets their choice.)
   var collapsed = lsBool(LS_COLLAPSED, true);
 
-  // --- styles ------------------------------------------------------------
-  // Mark highlight base style comes from /anno-marks.css (shared with the
-  // management page's iframe injection, so the two surfaces can't drift).
-  // The rest of the viewer UI is namespaced ahda-* and self-contained —
-  // public pages have their own (light) theme and we shouldn't drag the
-  // management page's dark variables in here.
+  // Mark colors come from /anno-marks.css; viewer chrome stays namespaced.
   function loadMarkStyle() {
     var link = document.createElement("link");
     link.rel = "stylesheet";
@@ -52,8 +34,6 @@
 
   var style = document.createElement("style");
   style.textContent = [
-    // Active mark highlight when the panel/popover is showing its entry —
-    // viewer-only state (app.js doesn't have a persistent "active" state).
     "mark[data-anno-id].ahda-active{background:rgba(255,196,0,.6);outline:1px solid rgba(255,196,0,.9);}",
     "#ahda-panel{position:fixed;top:16px;right:16px;width:min(320px,calc(100vw - 24px));max-height:70vh;overflow:auto;z-index:99999;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:13px;line-height:1.4;background:rgba(28,30,34,.97);color:#e8e8ea;border:1px solid rgba(255,255,255,.14);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.4);}",
     "#ahda-panel.ahda-collapsed{display:none;}",
@@ -78,8 +58,7 @@
   ].join("\n");
   (document.head || document.documentElement).appendChild(style);
 
-  // --- panel + chip + popover skeleton (static templates only; annotation
-  //     data is set via textContent, never innerHTML — stored-XSS defense) -
+  // Static templates only; annotation data always goes through textContent.
   var panel = document.createElement("div");
   panel.id = "ahda-panel";
   panel.className = collapsed ? "ahda-collapsed" : "";
@@ -122,10 +101,10 @@
     return new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ");
   }
 
-  // --- highlight core (mirrors ui/app.js; doc == document here) ----------
   var BLOCK_RE = /^(P|DIV|H1|H2|H3|H4|H5|H6|LI|DT|DD|TD|TH|TR|TABLE|SECTION|ARTICLE|HEADER|FOOTER|BLOCKQUOTE|PRE|UL|OL|DL|FIGURE|FIGCAPTION|FORM|FIELDSET|NAV|ASIDE|MAIN|HR)$/;
 
   function normalize(s) { return String(s).replace(/\s+/g, " ").trim(); }
+  function fmtAuthor(author) { return author === "owner" ? "管理员" : author; }
 
   function nearestBlock(node) {
     var el = node.parentElement;
@@ -196,7 +175,6 @@
     return matches.length > 0;
   }
 
-  // --- render + highlight ----------------------------------------------
   var entries = [];
 
   function entryById(id) {
@@ -214,7 +192,7 @@
       var q = document.createElement("div"); q.className = "q"; q.textContent = "“" + e.quote + "”"; li.appendChild(q);
       var c = document.createElement("div"); c.className = "c"; c.textContent = e.comment; li.appendChild(c);
       var meta = document.createElement("div"); meta.className = "m";
-      meta.textContent = e.author + " · " + fmtTs(e.ts);
+      meta.textContent = fmtAuthor(e.author) + " · " + fmtTs(e.ts);
       li.appendChild(meta);
       $list.appendChild(li);
     });
@@ -230,7 +208,6 @@
     wireMarks();
   }
 
-  // mark click → read its comment in a popover next to the highlight
   function wireMarks() {
     var marks = document.querySelectorAll("mark[data-anno-id]");
     for (var i = 0; i < marks.length; i++) {
@@ -247,7 +224,7 @@
     popoverCurrent = mark;
     $popQuote.textContent = "“" + entry.quote + "”";
     $popComment.textContent = entry.comment;
-    $popMeta.textContent = entry.author + " · " + fmtTs(entry.ts);
+    $popMeta.textContent = fmtAuthor(entry.author) + " · " + fmtTs(entry.ts);
     popover.hidden = false;
     var r = mark.getBoundingClientRect();
     var pw = popover.offsetWidth, ph = popover.offsetHeight;
@@ -266,15 +243,13 @@
     popoverCurrent = null;
   }
 
-  // clicks inside the popover (select text, close) must not dismiss it
   popover.onclick = function (ev) { ev.stopPropagation(); };
   $popClose.onclick = function () { hidePopover(); };
-  // any other click / Esc / scroll dismisses the transient popover
+  // Outside click, Esc or scroll dismisses the transient popover.
   document.addEventListener("click", hidePopover);
   document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") hidePopover(); });
   window.addEventListener("scroll", hidePopover, true);
 
-  // panel item click → jump to its first mark + briefly emphasize it
   $list.onclick = function (ev) {
     var li = ev.target.closest("li[data-anno-id]");
     if (!li) return;
@@ -287,7 +262,6 @@
   };
 
   function init() {
-    // Public read; no credential. GET /annotations is unauthenticated.
     fetch("/api/files/" + encodeURIComponent(fileName) + "/annotations", { credentials: "omit" })
       .then(function (r) { return r.ok ? r.json() : { annotations: [] }; })
       .then(function (data) {
@@ -295,8 +269,7 @@
         if (!entries.length) { panel.remove(); chip.remove(); popover.remove(); return; }
         render();
         highlightAll();
-        // Re-highlight once after async renderers (Mermaid / KaTeX) settle,
-        // so quotes inside late-rendered markup still light up.
+        // Async renderers may add matching text after first paint.
         setTimeout(highlightAll, 2000);
       })
       .catch(function () { panel.remove(); chip.remove(); popover.remove(); });

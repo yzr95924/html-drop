@@ -1,10 +1,10 @@
 """Tests for agent_html_drop.cli — 9 subcommands via the local runner."""
-import os
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from agent_html_drop.config import load_config
+from agent_html_drop import cli as cli_mod
+from agent_html_drop.config import PASSWORD_ENV, load_config
 from _cli_runner import invoke
 
 
@@ -95,6 +95,134 @@ def test_token_rotate_fails_without_config(paths_):
     assert r.exit_code == 1
 
 
+def test_token_show_prefers_environment_password(monkeypatch, paths_):
+    # goal: Docker reports the credential that is actually in effect
+    # case: config.toml has an old token and the environment has a password
+    # checks: token show prints the environment password
+    invoke(["init"])
+    password = "personal10"
+    monkeypatch.setenv(PASSWORD_ENV, password)
+    r = invoke(["token", "show"])
+    assert r.exit_code == 0
+    assert r.stdout.strip() == password
+
+
+def test_token_show_rejects_invalid_environment_password(monkeypatch):
+    # goal: an unusable deployment password fails visibly
+    # case: token show runs with a value containing spaces
+    # checks: it exits non-zero without printing a credential
+    monkeypatch.setenv(PASSWORD_ENV, "has space")
+    r = invoke(["token", "show"])
+    assert r.exit_code == 1
+    assert "has space" not in r.stdout
+    assert PASSWORD_ENV in r.stderr
+
+
+def test_token_rotate_refuses_environment_password(monkeypatch, paths_):
+    # goal: rotation cannot silently diverge from the runtime password
+    # case: a password is managed by the environment
+    # checks: rotate fails and config.toml is unchanged
+    invoke(["init"])
+    config_path = paths_["agent_html_drop_config_file"]
+    original = config_path.read_text()
+    monkeypatch.setenv(PASSWORD_ENV, "personal10")
+    r = invoke(["token", "rotate"])
+    assert r.exit_code == 1
+    assert PASSWORD_ENV in r.stderr
+    assert config_path.read_text() == original
+
+
+def test_status_reports_environment_password(monkeypatch):
+    # goal: operators can see which credential source is active
+    # case: status runs with an environment password and no config
+    # checks: it reports the environment source without revealing the value
+    password = "personal10"
+    monkeypatch.setenv(PASSWORD_ENV, password)
+    r = invoke(["status"])
+    assert r.exit_code == 0
+    assert "auth source: {}".format(PASSWORD_ENV) in r.stdout
+    assert password not in r.stdout
+
+
+def test_serve_uses_environment_password(monkeypatch, paths_):
+    # goal: the daemon authenticates with the configured deployment password
+    # case: config.toml contains a different old token
+    # checks: route registration receives the environment password
+    invoke(["init"])
+    config_path = paths_["agent_html_drop_config_file"]
+    password = "personal10"
+    captured = {}
+
+    class FakeServer:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            return None
+
+    monkeypatch.setenv(PASSWORD_ENV, password)
+    monkeypatch.setattr(cli_mod.srv, "make_server", lambda host, port: FakeServer())
+    monkeypatch.setattr(cli_mod.srv, "install_signal_shutdown", lambda server: None)
+    monkeypatch.setattr(cli_mod.srv, "cancel_shutdown_watchdog", lambda: None)
+    monkeypatch.setattr(
+        cli_mod.api_mod, "register_routes", lambda cfg: captured.update(token=cfg.token)
+    )
+    monkeypatch.setattr(cli_mod.ui_mod, "register_routes", lambda: None)
+
+    result = cli_mod.cmd_serve(SimpleNamespace(config=str(config_path)))
+    assert result == 0
+    assert captured["token"] == password
+    assert load_config(config_path).token != password
+
+
+def test_serve_rejects_invalid_environment_password(monkeypatch, paths_):
+    # goal: the daemon never starts with a value HTTP cannot carry
+    # case: serve receives a password containing spaces
+    # checks: it exits before creating a server
+    invoke(["init"])
+    config_path = paths_["agent_html_drop_config_file"]
+    monkeypatch.setenv(PASSWORD_ENV, "has space")
+    monkeypatch.setattr(
+        cli_mod.srv,
+        "make_server",
+        lambda host, port: pytest.fail("server must not start"),
+    )
+    result = cli_mod.cmd_serve(SimpleNamespace(config=str(config_path)))
+    assert result == 2
+
+
+def test_serve_reports_invalid_config_without_traceback(paths_):
+    # goal: operator errors stay concise, not raw tracebacks
+    # case: config.toml contains invalid TOML
+    # checks: exit code 2 and an Error line
+    cfg = paths_["agent_html_drop_config_file"]
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text("[broken", encoding="utf-8")
+    r = invoke(["serve"])
+    assert r.exit_code == 2
+    assert "Error:" in r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_serve_reports_bind_failure_without_traceback(monkeypatch, paths_, capsys):
+    # goal: a busy port has a controlled diagnostic
+    # case: make_server raises OSError
+    # checks: exit code 2 with host and port in stderr
+    invoke(["init"])
+    config_path = paths_["agent_html_drop_config_file"]
+
+    def fail_bind(host, port):
+        raise OSError("address already in use")
+
+    monkeypatch.setattr(cli_mod.srv, "make_server", fail_bind)
+    result = cli_mod.cmd_serve(SimpleNamespace(config=str(config_path)))
+    assert result == 2
+    captured = capsys.readouterr()
+    assert "cannot bind" in captured.err
+    assert "address already in use" in captured.err
+    assert "Traceback" not in captured.err
+
+
 # --- config show / path / edit ----------------------------------------------
 
 def test_config_path_prints_path(paths_):
@@ -162,7 +290,7 @@ def test_nginx_config_prints_to_stdout(paths_):
     text = r.stdout
     # Minimal reverse-proxy snippet (§15.3.3): locations + limit_req_zone,
     # no server{} wrapper, no ssl, no docroot alias.
-    assert "location /mcp" in text
+    assert "client_max_body_size" in text
     assert "proxy_pass http://127.0.0.1" in text
     assert "limit_req_zone" in text
     assert "server {" not in text
@@ -178,7 +306,7 @@ def test_nginx_config_writes_default_path(paths_):
     assert target.exists()
     text = target.read_text()
     assert "{{" not in text
-    assert "location /mcp" in text
+    assert "client_max_body_size" in text
     assert "proxy_pass http://127.0.0.1" in text
 
 
@@ -216,7 +344,6 @@ def test_status_reports_docroot_status(paths_):
 
 def test_version_flag(capsys):
     """`agent-html-drop --version` prints the version string."""
-    import sys
     from agent_html_drop.cli import main
     try:
         main(["--version"])

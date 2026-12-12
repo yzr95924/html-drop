@@ -3,24 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agent-html-drop 管理</title>
+  <title>agent-html-drop</title>
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
-  <header>
-    <h1>agent-html-drop 管理 <small id="version-tag" class="version-tag" title="daemon 版本">…</small></h1>
-    <div id="readonly-note" class="hint">
-      只读浏览 · 删除 / 上传请走 agent MCP（参见 README）
-    </div>
-    <button id="anno-toggle" type="button" aria-label="进入批注模式">批注(需 token)</button>
-    <span id="anno-mode-hint" class="hint" hidden>批注模式 · <a href="#" id="anno-exit">退出</a></span>
-  </header>
-
+<body data-view="files">
   <dialog id="anno-token-dialog" aria-labelledby="anno-token-title">
     <form method="dialog" id="anno-token-form">
       <h2 id="anno-token-title">进入批注模式</h2>
-      <p>粘贴 agent-html-drop token(在 server 端跑 <code>agent-html-drop token show</code> 获取)</p>
-      <input id="anno-token-input" type="password" autocomplete="off" />
+      <p>输入管理密码（Docker 部署时由 <code>AGENT_HTML_DROP_PASSWORD</code> 配置）</p>
+      <input id="anno-token-input" type="password" autocomplete="off" aria-label="管理密码"
+        placeholder="管理密码">
       <menu>
         <button type="button" id="anno-token-cancel">取消</button>
         <button type="submit" id="anno-token-submit">进入</button>
@@ -33,9 +25,9 @@
     <form method="dialog" id="anno-add-form">
       <h2 id="anno-add-title">添加批注</h2>
       <blockquote id="anno-add-quote"></blockquote>
-      <p id="anno-add-truncated" class="hint" hidden>选中内容过长,已截断为前 200 字符</p>
+      <p id="anno-add-truncated" class="hint" hidden>选中内容过长，已截断为前 200 字符</p>
       <textarea id="anno-add-comment" rows="4" maxlength="2000"
-        placeholder="写下你的批注…"></textarea>
+        placeholder="写下你的批注…" aria-label="批注内容"></textarea>
       <menu>
         <button type="button" id="anno-add-cancel">取消</button>
         <button type="submit" id="anno-add-submit">提交</button>
@@ -44,51 +36,96 @@
     </form>
   </dialog>
 
-  <main>
-    <section id="files-section">
-      <h2>文件</h2>
-      <div id="empty-state" hidden>暂无文件 —— 调 MCP <code>upload_html</code> 上传第一篇。</div>
-      <div id="load-error" hidden></div>
-      <table id="file-table">
-        <thead>
-          <tr>
-            <th>名称</th>
-            <th>大小</th>
-            <th>时间</th>
-            <th>批注</th>
-          </tr>
-        </thead>
-        <tbody id="file-tbody"></tbody>
-      </table>
-    </section>
-
-    <section id="preview-section" hidden>
-      <div class="preview-head">
-        <h2>预览 <span id="preview-name"></span></h2>
-        <button id="toc-toggle" type="button" aria-pressed="false" title="显示/隐藏目录侧栏">大纲</button>
+  <main class="workspace">
+    <aside id="files-section" class="files-panel" aria-label="文件">
+      <div class="panel-head">
+        <h1>agent-html-drop</h1>
+        <button id="files-collapse" type="button" class="icon-button" aria-label="收起文件列表"
+          title="收起文件列表">‹</button>
       </div>
-      <iframe id="preview-frame" sandbox="allow-same-origin" title="preview"></iframe>
+      <div class="files-head">
+        <div id="files-title" class="files-title">
+          <h2>文件</h2>
+          <span id="file-count" class="hint" aria-label="文件数量" aria-live="polite"></span>
+          <button id="file-search-open" type="button" class="icon-button" aria-label="搜索文件名"
+            title="搜索文件名（/）">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="8.5" cy="8.5" r="5.5"></circle>
+              <path d="M13 13l4.5 4.5"></path>
+            </svg>
+          </button>
+        </div>
+        <div id="files-search" class="files-search" hidden>
+          <input id="file-search" type="search" placeholder="搜索文件名" aria-label="搜索文件名"
+            autocomplete="off" spellcheck="false">
+          <span id="file-search-count" class="hint" aria-live="polite"></span>
+          <button id="file-search-close" type="button" class="icon-button" aria-label="关闭搜索">×</button>
+        </div>
+      </div>
+      <div id="empty-state" class="empty-state" hidden>
+        <strong>还没有文件</strong>
+        <span>用 <code>html-drop push</code> 上传第一篇</span>
+      </div>
+      <div id="load-error" role="alert" hidden>
+        <span id="load-error-text"></span>
+        <button id="load-retry" type="button" class="btn">重试</button>
+      </div>
+      <div class="file-results">
+        <div id="file-list" class="file-list" aria-label="文件列表"></div>
+        <div id="search-empty" class="search-empty" hidden>没有匹配的文件</div>
+      </div>
+    </aside>
+
+    <section id="reader" class="reader" aria-label="阅读区">
+      <div id="preview-empty" class="preview-empty">
+        <strong>选择一个文件开始阅读</strong>
+        <span class="hint">上传使用 <code>html-drop push</code></span>
+      </div>
+
+      <section id="preview-section" aria-label="预览" hidden>
+        <div class="preview-head">
+          <div class="preview-title">
+            <button id="files-expand" type="button" class="icon-button" aria-label="展开文件列表"
+              title="展开文件列表" hidden>›</button>
+            <button id="preview-back" type="button" class="icon-button" aria-label="返回文件列表">←</button>
+            <h2 id="preview-name"></h2>
+          </div>
+          <div class="preview-actions">
+            <button id="preview-copy" type="button" class="btn">复制链接</button>
+            <button id="toc-toggle" type="button" class="btn" aria-pressed="false" hidden>大纲</button>
+            <div class="menu-wrap">
+              <button id="preview-more" type="button" class="btn" aria-haspopup="menu"
+                aria-expanded="false" aria-controls="preview-menu">更多</button>
+              <div id="preview-menu" class="preview-menu" role="menu" hidden>
+                <button id="anno-toggle" type="button" role="menuitem" aria-pressed="false">批注</button>
+                <button id="theme-toggle" type="button" role="menuitem">切换到浅色</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <iframe id="preview-frame" sandbox="allow-same-origin" title="预览"></iframe>
+      </section>
     </section>
   </main>
 
-  <aside id="anno-sidebar" aria-label="批注" class="collapsed">
+  <aside id="anno-sidebar" aria-label="批注" class="collapsed" aria-hidden="true" inert>
     <header>
+      <h2>批注</h2>
       <div class="sidebar-actions">
-        <button id="anno-sidebar-refresh" type="button" aria-label="刷新">↻</button>
-        <button id="anno-collapse" type="button" aria-label="收起批注栏" title="收起">›</button>
+        <button id="anno-sidebar-refresh" type="button" class="icon-button" aria-label="刷新批注">↻</button>
+        <button id="anno-collapse" type="button" class="icon-button" aria-label="收起批注栏">›</button>
       </div>
     </header>
     <ul id="anno-list"></ul>
-    <p id="anno-empty" hidden>暂无批注</p>
+    <p id="anno-empty" class="hint" hidden>暂无批注</p>
   </aside>
 
-  <button id="anno-opener" type="button" aria-label="展开批注栏" title="展开批注栏" hidden>批注 ‹</button>
+  <button id="anno-opener" type="button" aria-label="展开批注栏" hidden>批注</button>
 
-  <div id="toast" hidden></div>
+  <div id="toast" role="status" hidden></div>
 
   <button id="anno-add-fab" type="button" hidden>＋ 批注</button>
 
-  <!-- click a highlight to read its comment in place (sidebar stays folded) -->
   <div id="anno-popover" hidden role="dialog" aria-label="批注">
     <button id="anno-popover-close" type="button" aria-label="关闭">×</button>
     <div id="anno-popover-quote" class="ap-quote"></div>
@@ -101,6 +138,7 @@
     </div>
   </div>
 
+  <script src="/preview-backdrop.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

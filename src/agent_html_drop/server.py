@@ -1,16 +1,4 @@
-"""HTTP server skeleton + routing + method whitelist + body size limit.
-
-Pure stdlib ``http.server.ThreadingHTTPServer``. Routes are registered
-by ``cli.serve`` at startup (one registry, see ``register`` / ``routes``);
-handler signature is ``(req, params) -> (status, body, headers)``.
-
-Design §7.1.1 / §7.3 / §8:
-  - method whitelist: unmatched method on matched path → 405 + Allow
-  - body size limit: ``max_body_size`` bytes; oversize → 413 + close
-  - graceful shutdown: SIGINT/SIGTERM → ``server.shutdown()``; existing
-    in-flight requests in worker threads finish, then ``serve_forever()``
-    returns
-"""
+"""Routing HTTP server with method whitelist, body caps and graceful exit."""
 import os
 import re
 import signal
@@ -21,23 +9,20 @@ from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 
-# Route signature: handler(req, params) -> (status, body, headers)
-Handler = Callable[["Handler", Dict[str, str]], Tuple[int, bytes, Dict[str, str]]]
-# Route record: (method, regex, handler, streams_body).
-# ``streams_body`` (default False): the dispatcher does NOT pre-read the
-# request body — the handler is responsible for consuming ``req.rfile``
-# itself. Used by routes that need to stream large payloads (PUT /files/
-# for HTML upload) without buffering them whole into memory.
+Handler = Callable[
+    ["Handler", Dict[str, str], bytes],
+    Tuple[int, bytes, Dict[str, str]],
+]
 Route = Tuple[str, "re.Pattern[str]", Handler, bool]
 
-# Module-level route registry. Populated by cli.serve at startup.
 routes: List[Route] = []
 
-# Sentinel a handler returns as ``body`` when it has already streamed the
-# response itself (headers + chunks written directly to ``wfile``). The
-# dispatcher then skips the default bytes-body response. Used by the
-# /files/<name> route so large HTML need not be loaded whole into memory.
+# Handlers that write their own response return this sentinel.
 STREAMED = object()
+
+# Control requests are tiny; keep them far below the HTML upload cap so
+# unauthenticated bodies cannot allocate tens of megabytes before a 401.
+CONTROL_BODY_SIZE = 64 * 1024
 
 
 def register(method: str, pattern: str, handler: Handler,
@@ -74,9 +59,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # Class-level config — set by cli before serve() runs.
     max_body_size: int = 50 * 1024 * 1024
+    control_body_size: int = CONTROL_BODY_SIZE
     quiet: bool = False  # tests set True to silence stderr noise
-
-    # -- dispatch ---------------------------------------------------------
 
     def do_GET(self) -> None:
         self._dispatch()
@@ -98,8 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        # Find a route. We also collect all methods that match the path
-        # so 405 can emit a useful Allow header.
+        # Collect all methods for a useful 405 Allow header.
         matched: Optional[Tuple[Handler, Dict[str, str], bool]] = None
         path_matches_any: bool = False
         path_methods: List[str] = []
@@ -129,12 +112,7 @@ class Handler(BaseHTTPRequestHandler):
 
         handler, params, streams = matched
 
-        # Read body (with size cap) UNLESS the route opts into streaming
-        # the body itself. Streaming routes (e.g. PUT /files/<name> for
-        # large HTML uploads) read directly from self.rfile to avoid
-        # buffering the whole payload into memory; they're responsible
-        # for their own size enforcement (typically via Content-Length
-        # pre-check + mid-stream cap during write).
+        # Streaming routes read rfile themselves and enforce their own cap.
         if streams:
             body = b""
         else:
@@ -148,7 +126,6 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
 
-        # Dispatch.
         try:
             status, resp_body, headers = handler(self, params, body)
         except Exception as exc:
@@ -163,29 +140,24 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
-        # A handler may stream the body itself (e.g. GET /files/<name>) by
-        # sending its own headers + chunks and returning STREAMED as the
-        # body — skip the default bytes response in that case.
+        # A streaming handler already wrote its headers and body.
         if resp_body is STREAMED:
             return
         self._respond(status, resp_body, headers)
 
-    # -- body -------------------------------------------------------------
-
     def _read_body(self) -> bytes:
-        """Read the request body up to ``max_body_size``. Raises ``BodyTooLarge``."""
+        """Read a non-streaming body up to the control cap."""
         length_str = self.headers.get("Content-Length", "0")
         try:
             length = int(length_str)
         except ValueError:
             length = 0
-        if length > self.max_body_size:
-            raise BodyTooLarge(length, self.max_body_size)
+        cap = min(self.max_body_size, self.control_body_size)
+        if length > cap:
+            raise BodyTooLarge(length, cap)
         if length <= 0:
             return b""
         return self.rfile.read(length)
-
-    # -- response ---------------------------------------------------------
 
     def _respond(
         self,
@@ -196,7 +168,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         hdrs = dict(headers or {})
         hdrs.setdefault("Content-Length", str(len(body)))
-        # Tell well-behaved clients we don't speak anything other than GET/POST/DELETE.
         hdrs.setdefault("Allow", "GET, POST, PATCH, DELETE")
         for k, v in hdrs.items():
             self.send_header(k, v)
@@ -205,13 +176,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_file(self, path: str, content_type: str) -> None:
-        """Stream a file to the client in chunks (used by /files/<name>).
-
-        Sends 200 + Content-Type + Content-Length (from stat), then writes
-        the body in 64 KiB chunks so a large HTML file never has to be
-        loaded whole into memory. The caller then returns ``STREAMED`` so
-        the dispatcher skips the default bytes-body response.
-        """
+        """Write a 200 response in chunks without loading the file."""
         size = os.stat(path).st_size
         self.send_response(200)
         self.send_header("Content-Type", content_type)
@@ -224,8 +189,6 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
-    # -- logging ----------------------------------------------------------
-
     def log_message(self, format: str, *args) -> None:  # noqa: A002 — stdlib name
         """Stdlib's noisy single-line access log; gated by ``quiet``."""
         if self.quiet:
@@ -235,16 +198,8 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
-# --- entry point ------------------------------------------------------------
-
 class _Server(ThreadingHTTPServer):
-    """``ThreadingHTTPServer`` with a real accept backlog.
-
-    stdlib defaults ``request_queue_size = 5``, smaller than a browser's
-    per-origin connection pool (6+). One page load fires a burst of 4+
-    requests (``/``, ``style.css``, ``app.js``, ``/api/files``); SYNs beyond
-    the backlog get dropped and the client sees ``ERR_CONNECTION_TIMED_OUT``.
-    """
+    """Threaded server with a backlog large enough for browser asset bursts."""
 
     request_queue_size = 128
 
@@ -287,7 +242,7 @@ def install_signal_shutdown(server: ThreadingHTTPServer, *, grace_seconds: int =
         try:
             server.server_close()
         finally:
-            os._exit(0)  # noqa: hard exit by design after grace
+            os._exit(0)
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)

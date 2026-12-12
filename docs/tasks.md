@@ -2,6 +2,9 @@
 
 > **迁移注记（2026-08-02）**：本工具原为 `yzr-agent-tools` 仓库的 `html-mcp`，已独立为单工具仓库
 > `agent-html-drop` 并更名。本文成文于 monorepo 时期。
+>
+> **2026-12-12 变更**：MCP 入口（`/mcp` + capability 旁路）已移除，agent 侧改为单文件客户端
+> `client/html-drop.py`（见 `design.md` §17）。本文中 T6 / T15 / T20 等 MCP 相关任务为历史记录。
 
 > 元信息：
 >

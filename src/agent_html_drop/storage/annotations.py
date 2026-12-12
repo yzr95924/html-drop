@@ -1,30 +1,27 @@
-"""Annotations on HTML files: <name>.meta sidecar JSON files.
-
-Per design §7.2:
-  - One `<name>.meta` file per `<name>.html` in docroot.
-  - Atomic write via .tmp + os.replace (same rule as storage.upload).
-  - ULID ids (no external dep — base32 of os.urandom).
-  - author = "tk_" + sha256(token)[:8], irreversible, same token → same author.
-  - quote normalization for iframe substring matching: collapse whitespace only.
-"""
-import hashlib
+"""Annotations stored as `<name>.meta` sidecar JSON files."""
 import json
 import os
 import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 
-# 26-char Crockford-base32-ish ULID: 10-char time (48-bit sec → 10 base32-ish
-# chars from [0-9A-Z]) + 16-char random. Use uppercase A-Z0-9 minus I/L/O/U
-# to keep it URL-safe and OCR-friendly.
+# 10 time chars + 16 random chars; excludes I/L/O/U for OCR friendliness.
 _ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _ULID_LEN_TIME = 10
 _ULID_LEN_RANDOM = 16
 
 _META_VERSION = 1
+
+# Never derive this from the password: public annotations would become an
+# offline password-guessing oracle.
+ANNO_AUTHOR = "owner"
+
+
+class AnnotationStorageError(Exception):
+    """The sidecar cannot be read, parsed or written safely."""
 
 
 def ulid_new() -> str:
@@ -39,22 +36,21 @@ def ulid_new() -> str:
     return time_part + rand_part
 
 
-def author_of_token(token: str) -> str:
-    """Return a stable, irreversible identifier for this token."""
-    h = hashlib.sha256(token.encode("utf-8")).hexdigest()[:8]
-    return "tk_" + h
+def _normalize_legacy_authors(doc: Dict[str, Any]) -> None:
+    """Map password-derived legacy authors to the fixed owner label."""
+    for entry in doc["annotations"]:
+        if not isinstance(entry, dict):
+            continue
+        author = entry.get("author")
+        if isinstance(author, str) and author.startswith("tk_"):
+            entry["author"] = ANNO_AUTHOR
 
 
 _WS_RE = re.compile(r"\s+")
 
 
 def normalize_quote(s: str) -> str:
-    """Collapse whitespace runs to single space, strip ends.
-
-    Preserves Chinese/CJK punctuation and word characters; only ASCII
-    whitespace runs are folded. This lets iframe text matching tolerate
-    HTML re-rendering that may collapse newlines.
-    """
+    """Collapse whitespace so iframe text matching survives re-rendering."""
     return _WS_RE.sub(" ", s).strip()
 
 
@@ -63,23 +59,28 @@ def _empty_doc() -> Dict[str, Any]:
 
 
 def load(docroot: Path, name: str) -> Dict[str, Any]:
-    """Read `<name>.meta` from docroot. Returns empty doc if file missing."""
+    """Read a sidecar; a malformed file raises so writes cannot erase it."""
     p = docroot / (name + ".meta")
-    if not p.exists():
-        return _empty_doc()
     try:
         raw = p.read_text(encoding="utf-8")
         data = json.loads(raw)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        # Corrupt meta → treat as empty (do NOT raise; agents may rely on
-        # graceful read even after partial writes).
+    except FileNotFoundError:
         return _empty_doc()
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AnnotationStorageError(
+            "cannot read annotation sidecar {!r}: {}".format(p.name, exc)
+        ) from exc
     if not isinstance(data, dict):
-        return _empty_doc()
+        raise AnnotationStorageError(
+            "annotation sidecar {!r} is not a JSON object".format(p.name)
+        )
     if "annotations" not in data or not isinstance(data["annotations"], list):
-        data["annotations"] = []
+        raise AnnotationStorageError(
+            "annotation sidecar {!r} has no annotations list".format(p.name)
+        )
     if "version" not in data:
         data["version"] = _META_VERSION
+    _normalize_legacy_authors(data)
     return data
 
 
@@ -93,12 +94,16 @@ def save(docroot: Path, name: str, doc: Dict[str, Any]) -> None:
             f.write(payload)
         os.chmod(tmp, 0o644)
         os.replace(tmp, p)
-    except BaseException:
+    except BaseException as exc:
         try:
             if tmp.exists():
                 tmp.unlink()
         except OSError:
             pass
+        if isinstance(exc, OSError):
+            raise AnnotationStorageError(
+                "cannot write annotation sidecar {!r}: {}".format(p.name, exc)
+            ) from exc
         raise
 
 
@@ -111,7 +116,6 @@ def add(
     name: str,
     quote: str,
     comment: str,
-    token: str,
     *,
     max_quote_len: int = _MAX_QUOTE_LEN,
     max_comment_len: int = _MAX_COMMENT_LEN,
@@ -123,8 +127,6 @@ def add(
         raise ValueError(
             "comment length {} exceeds max {}".format(len(comment), max_comment_len)
         )
-    if not isinstance(token, str) or not token:
-        raise ValueError("token must be a non-empty string")
     if not isinstance(name, str) or not name:
         raise ValueError("name must be a non-empty string")
 
@@ -134,7 +136,7 @@ def add(
         "id": ulid_new(),
         "quote": q,
         "comment": comment,
-        "author": author_of_token(token),
+        "author": ANNO_AUTHOR,
         "ts": int(time.time()),
     }
     doc = load(docroot, name)
@@ -153,58 +155,25 @@ def count(docroot: Path, name: str) -> int:
     return len(load(docroot, name)["annotations"])
 
 
-def get(docroot: Path, name: str, id: str) -> Optional[Dict[str, Any]]:  # noqa: A002 — design uses `id`
-    for entry in load(docroot, name)["annotations"]:
-        if entry.get("id") == id:
-            return entry
-    return None
-
-
-def delete(docroot: Path, name: str, id: str, token: str) -> bool:  # noqa: A002
-    """Delete annotation by id, but only if author matches token's hash.
-
-    Returns True if deleted, False if id not found OR author mismatch
-    (indistinguishable to caller — caller decides whether to surface as 404
-    vs 403; we return False in both cases per spec §8).
-    """
-    if not isinstance(token, str) or not token:
-        return False
+def delete(docroot: Path, name: str, id: str) -> bool:  # noqa: A002
     doc = load(docroot, name)
-    target_author = author_of_token(token)
-    new_entries = []
-    removed = False
-    for entry in doc["annotations"]:
-        if entry.get("id") == id and entry.get("author") == target_author:
-            removed = True
-            continue
-        new_entries.append(entry)
-    if removed:
-        doc["annotations"] = new_entries
-        save(docroot, name, doc)
-    return removed
+    remaining = [entry for entry in doc["annotations"] if entry.get("id") != id]
+    if len(remaining) == len(doc["annotations"]):
+        return False
+    doc["annotations"] = remaining
+    save(docroot, name, doc)
+    return True
 
 
 def delete_all_for(docroot: Path, name: str) -> bool:
-    """Delete the entire ``<name>.meta`` sidecar. Returns True if it existed.
-
-    Used when an HTML file is deleted (``DELETE /api/files/<name>`` and MCP
-    ``delete_html``) so its annotations don't outlive the document as
-    orphans. Idempotent: a missing ``.meta`` returns False, not an error —
-    mirroring ``storage.delete``'s "missing is not an error" contract, so
-    callers can map the result to 404-or-ignore uniformly.
-
-    Only the ``.meta`` sidecar is touched. Deleting the HTML itself is
-    ``storage.delete``'s job; keeping the two separate preserves the
-    one-way dependency (``_legacy_storage`` does not import annotations).
-    Like ``load``/``save``, the name is trusted to already be validated by
-    the caller — the ``.meta`` filename is ``name + ".meta"`` and name has
-    passed the upload-name regex upstream.
-    """
+    """Delete the sidecar; missing is False, failure raises."""
     p = docroot / (name + ".meta")
-    if not p.exists():
-        return False
     try:
         p.unlink()
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise AnnotationStorageError(
+            "cannot remove annotation sidecar {!r}: {}".format(p.name, exc)
+        ) from exc
     return True

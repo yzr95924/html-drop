@@ -1,6 +1,5 @@
-"""Smoke tests for the management page UI assets + handler."""
+"""Static contracts and HTTP serving checks for the management page."""
 import http.client
-import os
 import re
 import threading
 
@@ -36,327 +35,187 @@ def _get(srv_, path):
         conn.close()
 
 
-# --- assets exist on disk ---------------------------------------------------
-
-def test_index_html_exists():
-    assert os.path.isfile(os.path.join(ui_mod._UI_DIR, "index.html"))
-
-
-def test_style_css_exists():
-    assert os.path.isfile(os.path.join(ui_mod._UI_DIR, "style.css"))
-
-
-def test_filename_link_has_color_rule():
-    """Regression: file-table 名称列的 <a> 必须有显式 color 规则。
-
-    没这条规则时，浏览器 user-agent 默认 link 颜色（深蓝 #0000ee）
-    在 --bg #0f1115 黑色背景上对比度只有 ~2.0，深色模式下根本看不见。
-    """
-    text = open(os.path.join(ui_mod._UI_DIR, "style.css"), encoding="utf-8").read()
-    assert "#file-table td a" in text, (
-        "style.css 没有定义 #file-table td a 的颜色；"
-        "浏览器默认 link 蓝色在深色背景上不可读。"
-    )
-    # 也确认它用了 accent 变量而不是写死深色 hex
-    assert "color: var(--accent)" in text
+def test_ui_assets_are_served(ui_server):
+    # goal: all browser assets are reachable without authentication
+    # case: every management/public UI path
+    # checks: status, content type and a stable marker per asset
+    expected = [
+        ("/", "text/html", b"agent-html-drop"),
+        ("/style.css", "text/css", b"--bg"),
+        ("/app.js", "javascript", b"function preview"),
+        ("/anno-viewer.js", "javascript", b"buildTextMap"),
+        ("/anno-marks.css", "text/css", b"mark[data-anno-id]"),
+        ("/preview-backdrop.js", "javascript", b"chooseBackdrop"),
+    ]
+    for path, content_type, marker in expected:
+        status, headers, body = _get(ui_server, path)
+        assert status == 200
+        assert content_type in headers.get("Content-Type", "")
+        assert marker in body
 
 
-def test_app_js_exists():
-    assert os.path.isfile(os.path.join(ui_mod._UI_DIR, "app.js"))
-
-
-# --- served correctly -------------------------------------------------------
-
-def test_serves_index_html(ui_server):
-    status, headers, body = _get(ui_server, "/")
-    assert status == 200
-    assert "text/html" in headers.get("Content-Type", "")
-    assert b"agent-html-drop" in body
-    assert b"<title>" in body
-
-
-def test_serves_style_css(ui_server):
-    status, headers, body = _get(ui_server, "/style.css")
-    assert status == 200
-    assert "text/css" in headers.get("Content-Type", "")
-    assert b"--bg" in body  # CSS variable from style.css
-
-
-def test_serves_app_js(ui_server):
-    status, headers, body = _get(ui_server, "/app.js")
-    assert status == 200
-    assert "javascript" in headers.get("Content-Type", "")
-
-
-def test_serves_anno_viewer_js(ui_server):
-    """The public-page annotation viewer is served as a static asset at
-    /anno-viewer.js (injected into annotated /files/*.html by the daemon)."""
-    status, headers, body = _get(ui_server, "/anno-viewer.js")
-    assert status == 200
-    assert "javascript" in headers.get("Content-Type", "")
-    assert b"buildTextMap" in body  # the highlight core is present
-
-
-# --- no auth required on / --------------------------------------------------
-
-def test_index_no_auth_required(ui_server):
-    """The page is static; auth happens at /api/*."""
-    status, _, _ = _get(ui_server, "/")
-    assert status == 200
-
-
-# --- HTML contains expected structure ---------------------------------------
-
-def test_index_has_no_token_ui(ui_server):
-    """The management page deliberately exposes no save-token button —
-    the token only lives on the server config + the agent's MCP config,
-    never persisted in the browser. (Annotation mode has a dialog where
-    the user pastes the token per-session; nothing is stored.)"""
-    _, _, body = _get(ui_server, "/")
-    text = body.decode("utf-8")
+def test_index_does_not_accept_or_persist_credentials(ui_server):
+    # goal: the browser never stores a management credential
+    # case: page markup, storage access and a 401 response
+    # checks: no token controls; only layout keys; no sessionStorage
+    text = _get(ui_server, "/")[2].decode("utf-8")
     assert 'id="token-input"' not in text
     assert 'id="token-bar"' not in text
     assert 'id="token-save"' not in text
-    # Required structure stays.
-    assert 'id="file-tbody"' in text
-    assert 'sandbox="allow-same-origin"' in text  # iframe sandbox for annotation DOM-walk
+    assert 'id="file-list"' in text
 
-
-def test_app_js_does_not_store_token(ui_server):
-    """The bearer token must NEVER be persisted client-side — it's a one-shot
-    Authorization header in the /api/auth login flow. localStorage is permitted
-    ONLY for non-credential layout prefs (sidebar fold state, reading
-    progress). All storage access must be funneled through the
-    ls* helpers (lsBool / lsSetBool / lsStr / lsSetStr / lsNumber /
-    lsSetNumber) — direct localStorage.* calls bypass the key allowlist."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    # sessionStorage is never used.
-    assert "sessionStorage" not in text
-    # All raw localStorage access lives inside the ls* helpers — anything
-    # outside those would bypass the allowlist and could write the token.
-    # Find every direct call and confirm each is inside an ls* function.
-    direct_calls = re.findall(r"localStorage\.(?:getItem|setItem)", text)
-    # Each helper has exactly one read + one write (getItem + setItem).
-    # 3 helpers × 2 = 6 calls in the helper bodies is the expected total.
-    assert len(direct_calls) == 6, (
-        "expected 6 raw localStorage calls (3 helpers × get+set); "
-        "found {}. Direct calls outside helpers are a security smell "
-        "(could bypass key allowlist).".format(len(direct_calls))
-    )
-    # The only storage keys are non-credential prefs — never the token.
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert "sessionStorage" not in js
+    direct_calls = re.findall(r"localStorage\.(?:getItem|setItem)", js)
+    assert len(direct_calls) == 6
     allowed = {
         "agent-html-drop:annoCollapsed",
+        "agent-html-drop:filesCollapsed",
         "agent-html-drop:tocHidden",
         "agent-html-drop:lastFile",
         "agent-html-drop:lastScroll",
+        "agent-html-drop:theme",
     }
-    used = set(re.findall(r'"(agent-html-drop:[\w-]+)"', text))
-    assert used <= allowed, "unexpected localStorage keys: %r" % (used - allowed)
-    # Belt-and-suspenders: the auth token never reaches a storage write.
-    assert "lsSetBool(token" not in text
-    assert "lsSetStr(token" not in text
-    assert "lsSetNumber(token" not in text
+    used = set(re.findall(r'"(agent-html-drop:[\w-]+)"', js))
+    assert used <= allowed
+    assert "lsSetBool(token" not in js
+    assert "lsSetStr(token" not in js
+    assert "lsSetNumber(token" not in js
+    assert "r.status === 401" in js
+    assert "版本" in js
 
 
-def test_app_js_handles_401_as_version_mismatch(ui_server):
-    """If a 401 ever comes back, it's a version-mismatch (older daemon
-    that still required Bearer) — surface a hint, not a token prompt."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert "r.status === 401" in text or "r.status == 401" in text
-    assert "版本" in text or "version" in text.lower()
+def test_file_list_contract(ui_server):
+    # goal: files are keyboard-selectable and expose useful metadata
+    # case: file list markup and rendering code
+    # checks: item activation, absolute-time tooltip and annotation badges
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert 'id="file-list"' in _get(ui_server, "/")[2].decode("utf-8")
+    assert '.file-item[data-name]' in js
+    assert 'item.setAttribute("tabindex"' in js
+    assert '"Enter"' in js and '" "' in js
+    assert "annotation_count" in js
+    assert "anno-count" in js
+    assert "fmtTimeAbs" in js
+    assert 'item.title = "最后更新 " + fmtTimeAbs(file.mtime)' in js
 
 
-def test_url_column_uses_ui_font_not_monospace():
-    """Regression (historical): the old "公开 URL" column must NOT set
-    monospace on tdUrl — URLs are for copy-paste, not code reading.
-    The column has since been removed (replaced by per-row 复制 URL
-    button), so the absence of the tdUrl renderer is the *correct*
-    current shape. We just guard that nothing reintroduces a URL column
-    with monospace styling."""
-    text = open(os.path.join(ui_mod._UI_DIR, "app.js"), encoding="utf-8").read()
-    # The old variable name must not reappear (would mean a URL column
-    # came back, which would crowd the table).
-    assert "tdUrl" not in text, (
-        "tdUrl 渲染逻辑回来了——表里已经不该再有公开 URL 列；"
-        "如果是要还原，确认不要设 monospace 字体。"
-    )
-    # Belt-and-suspenders: no row should hardcode monospace either.
-    # (Comments mention the word "monospace" as a guard, so check
-    # actual .style.fontFamily assignments.)
-    bad = [
-        ln for ln in text.splitlines()
-        if ".style.fontFamily" in ln and "monospace" in ln
-    ]
-    assert not bad, (
-        "某行设了 monospace 字体：{}".format(bad)
-    )
-
-
-def test_app_js_uses_clipboard_for_copy(ui_server):
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert "clipboard" in text
-
-
-# --- new affordances --------------------------------------------------------
-
-def test_serves_anno_marks_css(ui_server):
-    """anno-marks.css is the shared <mark> highlight style — both the
-    management page's iframe injection and the public-page viewer load
-    it via fetch / link, so they can't drift on color."""
-    status, headers, body = _get(ui_server, "/anno-marks.css")
-    assert status == 200
-    assert "text/css" in headers.get("Content-Type", "")
-    assert b"mark[data-anno-id]" in body
-
-
-def test_index_has_relative_time_helper(ui_server):
-    """fmtTimeRel must exist so the file table can show 3 分钟前 / 2 天前
-    instead of bare timestamps. fmtTimeAbs is its tooltip source."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert "fmtTimeRel" in text
-    assert "fmtTimeAbs" in text
-    # And the absolute one must backfill when rel is too coarse (> 30 days).
-    assert "fmtTimeAbs(unix)" in text or "fmtTimeAbs(f.mtime)" in text
-
-
-def test_index_has_load_error_placeholder(ui_server):
-    """When GET /api/files fails, the table area must show an inline
-    error card — toasts are transient, but "list never loaded" is state."""
-    _, _, body = _get(ui_server, "/")
-    text = body.decode("utf-8")
+def test_file_list_failure_is_retryable(ui_server):
+    # goal: a failed list load is persistent and retryable
+    # case: GET /api/files fails
+    # checks: inline error text and retry button exist
+    text = _get(ui_server, "/")[2].decode("utf-8")
     assert 'id="load-error"' in text
+    assert 'id="load-error-text"' in text
+    assert 'id="load-retry"' in text
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert "$loadRetry.onclick = loadFiles" in js
+    assert '$fileList.setAttribute("aria-busy", "true")' in js
 
 
-def test_table_rows_are_keyboard_activatable(ui_server):
-    """Whole-row click preview is the primary action; it must work
-    from keyboard (Enter/Space) too, not just mouse."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert 'tr[data-name]' in text
-    assert 'tr.setAttribute("tabindex"' in text or "tr.setAttribute('tabindex'" in text
-    assert '"Enter"' in text or "'Enter'" in text
+def test_search_contract(ui_server):
+    # goal: filename search stays compact and reversible
+    # case: search row, typing and Escape
+    # checks: case-insensitive filtering, match count and full reset
+    html = _get(ui_server, "/")[2].decode("utf-8")
+    assert 'id="files-title"' in html
+    assert 'id="files-search"' in html
+    assert 'id="file-search-open"' in html
+    assert 'id="file-search-close"' in html
+    assert html.index('id="files-title"') < html.index('id="files-search"')
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert 'getAttribute("data-name").toLowerCase()' in js
+    assert 'name.indexOf(searchQuery) >= 0' in js
+    assert "item.hidden = !visible" in js
+    assert 'getElementById("search-empty")' in js
+    assert 'searchQuery = ""' in js
+    assert '$searchInput.value = ""' in js
+    assert '$filesSearch.hidden = true' in js
+    assert 'e.key === "Escape" && !$filesSearch.hidden' in js
+    assert 'e.key === "/" && !isEditable' in js
 
 
-def test_anno_count_renders_in_table(ui_server):
-    """The new 批注 column must surface annotation_count from the API,
-    not just sit empty. Wired as a clickable link so users can jump
-    to the annotated file from the list."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert "annotation_count" in text
-    assert "anno-count" in text
+def test_preview_toolbar_contract(ui_server):
+    # goal: the toolbar exposes one sharing action plus secondary controls
+    # case: preview toolbar and menu markup
+    # checks: copy is direct; annotation/theme are in More; no legacy open
+    html = _get(ui_server, "/")[2].decode("utf-8")
+    assert 'id="preview-copy"' in html
+    assert 'id="preview-open"' not in html
+    menu_start = html.index('id="preview-menu"')
+    menu_end = html.index("</div>", menu_start)
+    menu = html[menu_start:menu_end]
+    assert 'id="anno-toggle"' in menu
+    assert 'id="theme-toggle"' in menu
+    assert 'id="toc-toggle"' not in menu
+    assert html.index('id="toc-toggle"') > html.index('class="preview-actions"')
+    assert 'id="anno-popover-prev"' in html
+    assert 'id="anno-popover-next"' in html
+    assert 'id="anno-popover-counter"' in html
+    assert "window.open" not in _get(ui_server, "/app.js")[2].decode("utf-8")
 
 
-def test_anno_marks_css_color_is_canonical():
-    """Both app.js and anno-viewer.js used to hardcode the same rgba —
-    a "keep in sync" comment was the only thing keeping them aligned.
-    Now anno-marks.css is the single source of truth; this test asserts
-    the canonical color values stay in place (so reviewers notice if
-    someone re-hardcodes elsewhere)."""
-    text = open(os.path.join(ui_mod._UI_DIR, "anno-marks.css"), encoding="utf-8").read()
-    assert "rgba(255, 196, 0, 0.45)" in text, (
-        "anno-marks.css 的 mark 默认色变了——检查 app.js / anno-viewer.js "
-        "是否还依赖旧值。"
-    )
+def test_layout_and_mobile_contract(ui_server):
+    # goal: desktop keeps list + reader; mobile switches one view at a time
+    # case: workspace, collapse and data-view rules
+    # checks: fixed file column, persisted fold, mobile switches and back
+    css = _get(ui_server, "/style.css")[2].decode("utf-8")
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    workspace = re.search(r"\.workspace\s*\{([^}]*)\}", css)
+    assert workspace is not None
+    assert "grid-template-columns: var(--files-w) minmax(0, 1fr)" in workspace.group(1)
+    assert 'body[data-view="preview"] .files-panel { display: none; }' in css
+    assert 'body[data-view="preview"] .reader { display: flex; }' in css
+    assert 'body[data-view="files"] #anno-opener { display: none; }' in css
+    assert "#files-expand { display: none !important; }" in css
+    assert "body.files-collapsed .files-panel { display: none; }" in css
+    assert "body.files-collapsed #files-expand { display: inline-block; }" in css
+    assert "agent-html-drop:filesCollapsed" in js
+    assert 'classList.toggle("files-collapsed", collapsed)' in js
+    assert 'setAttribute("data-view", "preview")' in js
+    assert 'setAttribute("data-view", "files")' in js
 
 
-# --- reading comfort ------------------------------------------------------
-
-def test_iframe_preview_container_has_dark_paper_lift(ui_server):
-    """The preview iframe sits on the management page chrome (dark
-    #0f1115). Without a contrast lift on the *container*, the iframe
-    border disappears and the article feels disconnected — bad for
-    long reading sessions. The container should be a few shades
-    brighter than the chrome so the article reads as 'a sheet of
-    paper on a dark desk', not 'another window'."""
-    text = open(os.path.join(ui_mod._UI_DIR, "style.css"), encoding="utf-8").read()
-    assert "#preview-frame" in text
-    # Background must differ from the chrome background.
-    chrome_bg = re.search(r"--bg:\s*([^;]+);", text).group(1).strip()
-    assert f"background: {chrome_bg};" not in text, (
-        f"preview-frame 用了和 chrome 一样的背景 {chrome_bg}——"
-        "iframe 会跟页面糊在一起。"
-    )
-    # And must be applied to the *container*, not just left as the
-    # browser default (white) — that's the failure mode this guard
-    # is for (the old rule had `background: white` which clashed
-    # with the dark chrome).
-    bg = re.search(r"#preview-frame\s*\{[^}]*background:\s*([^;]+);", text)
-    assert bg is not None, "#preview-frame 缺 background 声明"
-    assert bg.group(1).strip().lower() not in {"white", "#fff", "#ffffff"}, (
-        "preview-frame 还是白底——长时间阅读亮底会刺眼。"
-    )
+def test_outline_toggle_contract(ui_server):
+    # goal: documents with an outline expose it without opening a menu
+    # case: preview toolbar and outline state
+    # checks: button is hidden without an outline and reflects visibility
+    html = _get(ui_server, "/")[2].decode("utf-8")
+    assert 'id="toc-toggle"' in html
+    assert ">大纲</button>" in html
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert "$tocToggle.hidden = !sidebar" in js
+    assert '$tocToggle.setAttribute("aria-pressed", tocHidden ? "false" : "true")' in js
+    assert '$tocToggle.title = tocHidden ? "显示大纲" : "隐藏大纲"' in js
 
 
-def test_preview_auto_scrolls_into_view(ui_server):
-    """Clicking a filename reveals the iframe but, on a viewport
-    where the file table fills the fold, the iframe is offscreen.
-    preview() must scrollIntoView so the transition is meaningful."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert "scrollIntoView" in text
+def test_preview_theme_contract(ui_server):
+    # goal: preview follows light/dark without a user-facing mode switch
+    # case: canvas painting, theme variables and recolor script
+    # checks: canvas stays inside document; both themes exist; no mode toggle
+    html = _get(ui_server, "/")[2].decode("utf-8")
+    assert 'id="preview-mode-toggle"' not in html
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert "html{background:" in js
+    assert "body{filter:invert(1) hue-rotate(180deg);}" in js
+    assert "choosePreviewStyle" in js
+    assert "ahd-preview-style" in js
+    css = _get(ui_server, "/style.css")[2].decode("utf-8")
+    assert "data-backdrop" not in css
+    frame_rule = re.search(r"#preview-frame\s*\{([^}]*)\}", css)
+    assert frame_rule is not None
+    assert "background" not in frame_rule.group(1)
+    assert ':root[data-theme="light"]' in css
+    assert "--row-head" in css
 
 
-def test_keyboard_pgup_pgdn_forwards_to_iframe(ui_server):
-    """Reading sessions on a long article need PgUp/PgDn to scroll
-    the iframe content. The iframe is its own scroll context, so
-    parent-doc keys can't reach it — we forward explicitly."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert '"PageDown"' in text or "'PageDown'" in text
-    assert "scrollBy" in text
-
-
-def test_annotation_nav_buttons_exist(ui_server):
-    """Multiple annotations in one file → user needs prev/next to walk
-    through them in document order without manually finding each <mark>."""
-    _, _, body = _get(ui_server, "/")
-    text = body.decode("utf-8")
-    assert 'id="anno-popover-prev"' in text
-    assert 'id="anno-popover-next"' in text
-    assert 'id="anno-popover-counter"' in text
-
-
-def test_reading_progress_persists_via_ls_str(ui_server):
-    """The last-opened file is remembered so a reload puts the user
-    back where they were. Persisted via the same ls* allowlist as
-    other layout prefs (file name + scroll position are non-credential)."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert "agent-html-drop:lastFile" in text
-    assert "agent-html-drop:lastScroll" in text
-    # preview() must restore lastFile on loadFiles completion.
-    assert "preview(last)" in text
-
-
-# --- version chip --------------------------------------------------------
-
-def test_index_has_version_chip_placeholder(ui_server):
-    """The header shows a small version chip (e.g. "v0.2.3") populated
-    at runtime from /api/health, so the user always sees the actual
-    running daemon version — not whatever the static HTML was last
-    served from. Placeholder text is set in markup; app.js fills it."""
-    _, _, body = _get(ui_server, "/")
-    text = body.decode("utf-8")
-    assert 'id="version-tag"' in text
-    # Must be inside the header so it's visible at the top of the page.
-    assert text.find('id="version-tag"') < text.find("</header>"), (
-        "version-tag 应该在 header 里,而不是散落在页面其他地方。"
-    )
-
-
-def test_app_js_populates_version_from_health(ui_server):
-    """app.js must fetch /api/health on startup and put the version
-    string into #version-tag. Silent on failure (the chip just stays
-    as the placeholder)."""
-    _, _, body = _get(ui_server, "/app.js")
-    text = body.decode("utf-8")
-    assert "/api/health" in text
-    assert 'getElementById("version-tag")' in text \
-        or "getElementById('version-tag')" in text
-    # Version format: "v" + the JSON's `version` field.
-    assert 'j.version' in text
+def test_keyboard_and_reading_progress_contract(ui_server):
+    # goal: keyboard reading and reload position keep working
+    # case: PgUp/PgDn forwarding and last document/scroll persistence
+    # checks: explicit scroll forwarding plus non-credential LS keys
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert '"PageDown"' in js or "'PageDown'" in js
+    assert "scrollBy" in js
+    assert "agent-html-drop:lastFile" in js
+    assert "agent-html-drop:lastScroll" in js
+    assert "preview(hasLast ? last : files[0].name)" in js

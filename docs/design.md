@@ -8,7 +8,14 @@
 >
 > | 状态 | 作者 | 评审人 | 创建日期 | 更新日期 | 关联需求 / 链接 |
 > | --- | --- | --- | --- | --- | --- |
-> | V1 已实现；容器化扩展草稿 | Zuoru YANG | 待定 | 2026-08-01 | 2026-08-02 | 容器化扩展见 §15；上游 skill：`~/yzr-SKILL/yzr-md-to-html/` |
+> | V1 已实现；2026-12-12 起 agent 入口改为单文件 CLI，Docker 管理密码改由环境变量注入（MCP 已移除，见 §17；密码机制见 §18；收尾修复见 §19） | Zuoru YANG | 待定 | 2026-08-01 | 2026-12-12 | 容器化扩展见 §15；MCP 移除见 §17；Docker 管理密码见 §18；数据与发布收尾见 §19；上游 skill：`~/yzr-SKILL/yzr-md-to-html/` |
+
+> **2026-12-12 变更**：移除 MCP 入口（`POST /mcp`）与上传 capability 旁路；agent 侧改用单文件
+> 客户端 `client/html-drop.py`。本文 §1–§16 中与 MCP 相关的描述为历史记录；容器化（§15）、
+> 发布流水线（§16）等其余内容仍然有效。**当前接口见 §17。**
+>
+> **2026-12-12 变更**：Docker 管理密码改由 `AGENT_HTML_DROP_PASSWORD` 在运行时注入，
+> 不再生成或持久化 token。§15 的 token bootstrap 描述由 §18 取代。
 
 > **章节分层**：§1–5 **需求层**（不依赖实现：为什么做 / 做什么 / 做成什么样）→ §6–10 **方案层**
 > （怎么做）→ §11–14 **落地层**（怎么拆解执行、怎么上线、何时交付）；§13 开放问题贯穿两层。
@@ -129,7 +136,7 @@ agent 想主动把 HTML 推到 server 端、希望 server 端可观测 / 可治�
 - **iframe sandbox**：管理页预览 iframe 加 `sandbox="allow-same-origin"`（禁用 JS / 表单 / 弹窗；**允许同源**以便主页面注入 `<mark>` 高亮）
 - **Bearer 比较**：`hmac.compare_digest` 常量时间
 - **docroot**：扁平结构，文件直存 `<docroot>/<name>`；批注以 `<docroot>/<name>.meta` 边车 JSON 文件存储
-- **批注 schema**：每条 `{id: ulid, quote: str, comment: str, author: "tk_<sha256[:8]>", ts: int}`；quote 用于 iframe 高亮定位，author 由 token 哈希得到（不可逆），同 token 多次提交 author 一致
+- **批注 schema**：每条 `{id: ulid, quote: str, comment: str, author: "owner", ts: int}`；quote 用于 iframe 高亮定位，author 是固定的单用户标识，不从管理密码派生
 - **批注 cookie TTL**：30 分钟；`HttpOnly; Secure; SameSite=Lax`，无 refresh，关闭浏览器即失效
 - **批注写入口形态**：管理页 header 右上角"批注(需 token)"按钮 → 点击弹 token 输入对话框 → 校验通过后激活批注模式（高亮 + 选区 + 提交）。普通浏览者**不主动看到批注 UI 控件**——按钮文案明示"需 token"
 - **CSRF 防护**：批注写 API（`POST/PATCH/DELETE`）双层防御——`SameSite=Lax` cookie + 服务端 `Origin` 头校验（Origin 存在时必须等于 `https://<Host>`）
@@ -137,16 +144,16 @@ agent 想主动把 HTML 推到 server 端、希望 server 端可观测 / 可治�
 - **mtime / size 读取**：`os.stat()` 取
 - **title 解析**：`re.search(r'<title>(.*?)</title>', content, re.DOTALL | re.IGNORECASE)`；解析失败返 `null`
 - **公开 URL**：`public_base_url.rstrip('/') + '/files/' + name`（**2026-08-02 变更**：加 `/files/` 路径段，修既有脚枪——原先 `public_base_url + '/' + name` 无 `/files/`，与 nginx `/files/` 路由及前端预览 iframe 不一致，迫使用户把 `/files` 偷偷塞进 `public_base_url`。现 `public_base_url` 语义为「纯 origin」。**迁移**：旧 `public_base_url` 若含 `/files` 需去掉，否则双 `/files/files/`。详见 §15.3.2）（name 不再做 URL encode——regex 已限定安全字符）
-- **MCP 协议**：JSON-RPC 2.0 + Streamable HTTP at `POST /mcp`
+- **agent 接入**：单文件 CLI `html-drop`（`client/html-drop.py`），走 HTTP API（Bearer）
 - **管理页**：单文件 `index.html`（vanilla HTML + JS，无第三方运行时依赖）
-- **JSON API**：与 MCP 共用 storage / auth；shape 与 MCP tool 出参保持一致
+- **JSON API**：管理页与客户端共用 storage / auth
 
 **约束**（限制解空间）：
 
 - **技术约束**：
-  - Python 3.7+
-  - 运行时仅 `tomli>=1.1`（<3.11 时）
-  - 不引官方 MCP Python SDK；JSON-RPC 自实现约 150 行
+  - daemon 基线 Python 3.12（随 `python:3.12-slim` 镜像）
+  - 运行时零第三方依赖（stdlib `tomllib`）
+  - 客户端 `client/html-drop.py` 保持 Python 3.8+ 可跑
   - HTTP server 用 stdlib `http.server.ThreadingHTTPServer`
 - **业务约束**：HTML 内容是用户上传给自己的内容，daemon **不解析 / 不执行 / 不隔离 XSS**（信任模型）
 - **兼容约束**：现有 `yzr-agent-tools` 的 `install.sh` / `uninstall.sh` / `completions/` **扩展**而非重写
@@ -197,9 +204,9 @@ agent 想主动把 HTML 推到 server 端、希望 server 端可观测 / 可治�
 | S35 | title 解析失败 | 分支 | HTML 无 `<title>` | list_html 该项 `title=null` | §7.3 |
 | S36 | 浏览器进入批注模式 | 主流程 | 头部"批注(需 token)"按钮点击 → 弹 token 输入框 → 提交 | `POST /api/auth` 校验通过 → 签发短期 cookie → 页面进入批注模式 | §7.3, §9.3 |
 | S37 | 浏览器提交新批注 | 主流程 | 批注模式下在 iframe 选中文本 → 弹框写评论 → 提交 | `POST /api/files/<name>/annotations` 写 `<name>.meta`(atomic write)；iframe 重新扫描高亮；侧栏更新 | §7.3, §9.3 |
-| S38 | 浏览器改 / 删自己批注 | 主流程 | 批注模式下点侧栏笔 / 垃圾桶 | `PATCH / DELETE /api/files/<name>/annotations/<id>`；author 校验通过(hash(token) == entry.author) | §7.3, §9.3 |
+| S38 | 浏览器改 / 删自己批注 | 主流程 | 批注模式下点侧栏笔 / 垃圾桶 | `PATCH / DELETE /api/files/<name>/annotations/<id>`；有效 session 即视为 owner | §7.3, §9.3 |
 | S39 | agent 看批注改进文档 | 主流程 | agent 调 `list_annotations(name)` → 改 md → `upload_html(force=true)` | 改 .html 不动 .meta；批注留档，失效 quote 标 ⚠️ | §7.3 |
-| S40 | agent 删 spam 批注 | 分支 | agent 调 `delete_annotation(name, id)` | 不要求 author 匹配(token 已是 agent 凭据) | §7.3 |
+| S40 | agent 删 spam 批注 | 分支 | agent 调 `annotation-rm name id` | Bearer 已是 agent 凭据，无需 author 匹配 | §7.3 |
 
 ---
 
@@ -396,7 +403,7 @@ token: str                 # secrets.token_hex(32); chmod 0600
       "id": "01JC8X1A2B3C4D5E6F7G8H9J0K",
       "quote": "sudo mkdir -p",
       "comment": "改成用户级目录",
-      "author": "tk_a1b2c3d4",
+      "author": "owner",
       "ts": 1754025600
     }
   ]
@@ -406,7 +413,7 @@ token: str                 # secrets.token_hex(32); chmod 0600
 - `id`：ULID（lexicographically sortable, 26 chars）；生成不依赖外部库（`os.urandom` + base32 即可）
 - `quote`：用户选中的原文片段；用于 iframe 高亮定位（substring match + normalize whitespace）
 - `comment`：评论文本
-- `author`：`tk_<sha256(token)[:8]>`，不可逆；同 token 多次提交 author 一致；服务端比对以鉴"自己的批注"
+- `author`：固定 `"owner"`。单用户模型下所有有效 session 都是同一 owner；不得从管理密码派生，因为公开批注会成为离线猜密码的校验值。旧 `tk_*` 值在读取时归一化为 `owner`
 - `ts`：unix seconds，写入时刻
 - **原子写**：`.meta` 写盘沿用 `.tmp + os.replace`，与 `.html` 写规则一致（§4 + §7.1）
 - **空列表**：`{"version": 1, "annotations": []}`——文件存在即"有记录",空列表与"无批注"语义不区分
@@ -442,8 +449,8 @@ token: str                 # secrets.token_hex(32); chmod 0600
 | POST | `/api/auth` | 无（提交 Bearer token） | 204 + `Set-Cookie: anno_session=...; HttpOnly; Secure; SameSite=Lax; Max-Age=1800`（成功）/ 401（失败） |
 | GET | `/api/files/<name>/annotations` | 无（公开：批注与 .html 同生命周期） | `{name, annotations: [...]}` |
 | POST | `/api/files/<name>/annotations` | session cookie + CSRF | `{id, quote, comment, author, ts}` |
-| PATCH | `/api/files/<name>/annotations/<id>` | session cookie + CSRF + author 匹配 | `{id, ...}` |
-| DELETE | `/api/files/<name>/annotations/<id>` | session cookie + CSRF + author 匹配 | `{deleted: bool}` |
+| PATCH | `/api/files/<name>/annotations/<id>` | session cookie + CSRF | `{id, ...}` |
+| DELETE | `/api/files/<name>/annotations/<id>` | session cookie + CSRF，或 Bearer | `{deleted: bool}` |
 
 > 注：经典模式下 `/files/*` **不走 daemon**——nginx 直接从 docroot 读取，daemon 不挂这条路由。**容器模式（§15.3.1）下相反**：daemon 自己服务 `GET /files/<name>`（流式 + 路径穿越防护），nginx 退化为纯反代；两种模式下 `/files/*` 的公开访问语义一致（无 auth，公开 docroot）。
 
@@ -594,12 +601,13 @@ agent-html-drop status
   1. **浏览器层**：`SameSite=Lax` cookie——`POST / PATCH / DELETE` 跨站不携带 cookie（2020+ 浏览器默认行为）
   2. **服务端兜底**：所有批注写接口校验 `Origin` 头（存在时必须等于 `https://<Host>`，否则 403）；`GET` 跨站仍允许（公开读）
 - **暴力穷举防护**：
-  - token 是 `secrets.token_hex(32)` = 256 bit，**算力上不可能穷举**
+  - 非 Docker 的 token 是 `secrets.token_hex(32)` = 256 bit，**算力上不可能穷举**
+  - Docker 允许个人密码，熵不保证；安全性按低敏感度内容取舍（§18），部署仍须 HTTPS
   - nginx `limit_req zone=auth limit=10r/s`（`/api/auth` 与批注写接口共享 zone）防单 IP 高频请求；超阈值返 503 + `Retry-After`
   - token 比较用 `hmac.compare_digest` 常量时间
-- **author 身份模型**：`author = "tk_" + sha256(token)[:8]`，**不可逆**——同 token 多次提交 author 一致；PATCH/DELETE 时服务端：cookie 还原 token → 算 hash → 比对 entry.author。**不引入 alice/bob 角色概念**（N10）；两个 reviewer 用同一 token 共享 author 视图
-- **agent vs 浏览器边界**：agent 走 MCP `/mcp` Bearer 写 `.html`；浏览器走 REST session cookie 写 `.meta`。**两条路径互不重叠**——agent 无写批注接口（N11），浏览器无写 HTML 接口
-- **批注 vs HTML 资源独立性**：删除 `.html` 不删 `.meta`（批注是独立资源，跨文件版本可继续参考）；上传覆盖 `.html` 时 `.meta` 不动（quote 可能失效但保留，UI 标 ⚠️）
+- **author 身份模型**：固定 `"owner"`，不派生密码；有效 session 即单用户 owner，可改删全部批注。**不引入 alice/bob 角色概念**（N10）。旧 `tk_*` 作者在读取时迁移为 `owner`，换密码后旧批注仍可管理
+- **agent vs 浏览器边界**：agent 走 HTTP API Bearer（`PUT`/`DELETE`）写 `.html`；浏览器走 REST session cookie 写 `.meta`。**两条路径互不重叠**——agent 无新增批注接口（N11），浏览器无写 HTML 接口
+- **批注 vs HTML 资源独立性**：上传覆盖 `.html` 时 `.meta` 不动（quote 可能失效但保留，UI 标 ⚠️）；删除 `.html` 时级联删除 `.meta`，清理失败返回部分失败而不是假报成功
 
 **审计**：日志含 method + path + status + tool name + 文件名 + 大小，**无** token 明文、**无** session cookie 明文、**无** HTML 内容、**无** 批注 comment 文本。
 
@@ -667,6 +675,8 @@ agent-html-drop status
 
 **否决方案 B**：单次 CLI 调用 + 远程 HTTPS API（不要 MCP）。
 - 否决理由：用户明确要 MCP 协议（"MCP 服务"），CLI + HTTPS API 不满足
+- **2026-12-12 反转**：该方案最终落地——字节本来就走 `PUT /files/<name>`，MCP 只搬元数据；
+  agent 入口改为单文件 CLI，见 §17
 
 **否决方案 C**：agent 端 stdio MCP + SSH 推到 server。
 - 否决理由：1) HTML 管理页位置尴尬（要么放 docroot 当静态文件，要么不放）；2) 每个上传走 SSH/rsync，密钥处理复杂（重复 `yzr-md-to-html --deploy` 的 SSH 老路）；3) server 端零状态意味着管理页需要另一份部署逻辑
@@ -714,8 +724,8 @@ agent-html-drop status
 4. 跑 `agent-html-drop nginx-config --write`，打开 `~/.config/agent-html-drop/nginx.conf.example`，按需调整 server_name / ssl_certificate，拷到 `/etc/nginx/sites-available/notes.conf`
 5. 启用 + reload nginx：`sudo ln -s /etc/nginx/sites-available/notes.conf /etc/nginx/sites-enabled/ && sudo nginx -t && sudo systemctl reload nginx`
 6. 跑 `agent-html-drop serve &`（生产建议 tmux / systemd 用户单元）
-7. 在 agent 配置 Claude Code MCP server：`url = https://notes.example.com/mcp`, `bearer_token = <agent-html-drop token show>`
-8. 端到端验证：浏览器打开 `https://notes.example.com/`，输入 token，看到空列表；让 agent 上传一个测试 HTML，确认管理页出现 + `https://notes.example.com/<name>.html` 可公网访问
+7. 在 agent 机器配置客户端：`AGENT_HTML_DROP_URL=https://notes.example.com`，`AGENT_HTML_DROP_TOKEN=<token show 或 Docker 管理密码>`
+8. 端到端验证：浏览器打开 `https://notes.example.com/`，看到空列表；让 agent 跑 `html-drop push`，确认管理页出现 + `https://notes.example.com/files/<name>.html` 可公网访问
 
 **回滚**（出线上问题怎么退；与"用户撤销操作"分开）：
 
@@ -732,10 +742,10 @@ agent-html-drop status
 
 经典 §12 之上，容器模式上线序列（详见 §15）：
 
-1. `docker compose up -d`（首次自动种 config + token，挂两 bind mount）
-2. `docker compose exec agent-html-drop token show` 取 token，配给 agent MCP（`url = https://<host>/mcp`）
-3. 把 §15.3.3 的反代片段贴进现有 nginx（`location / { proxy_pass http://127.0.0.1:8765; }` + `/mcp` 流式头），reload
-4. 端到端验证：浏览器开管理页 → agent 上传 → 访问 `https://<host>/files/<name>.html`
+1. 在 `.env` 配置 `AGENT_HTML_DROP_PASSWORD` 与 `PUBLIC_BASE_URL`，`docker compose pull && docker compose up -d`（首次种不含凭据的 config，挂两 bind mount）
+2. 把同一密码配给客户端环境变量 `AGENT_HTML_DROP_TOKEN`（变量名保留）
+3. 把 §15.3.3 的反代片段贴进现有 nginx（`location / { proxy_pass http://127.0.0.1:8765; }`），reload
+4. 端到端验证：浏览器开管理页 → `html-drop push` 上传 → 访问 `https://<host>/files/<name>.html`
 
 容器模式回退：`docker compose down`（`./data/` 保留，数据不丢）；彻底清 = 额外 `rm -rf ./data/`。镜像/daemon 异常靠 compose `restart: unless-stopped` 或外部 monitor 探 `/api/health`。
 
@@ -793,15 +803,15 @@ agent-html-drop status
 
 > **迁移**：现有用户若把 `public_base_url` 设成了 `https://x/files`，需改成纯 origin（去掉 `/files`），否则会变双 `/files/files/`。
 
-**15.3.3 重写 `assets/nginx.conf.template` 为极简反代片段。** 砍 SSL cert 段与 `location /files/ { alias }`（daemon 自服务了）；保留 `/` 反代、`/mcp` 的 `proxy_buffering off` + 长超时、cookie 透传、`/api/auth` 限流（可选）。`nginx-config` CLI 保留，渲染新模板（端口 + public_base_url 仍替换）。**单一真源 = 模板**：docs 指向它，避免双份漂移。
+**15.3.3 重写 `assets/nginx.conf.template` 为极简反代片段。** 砍 SSL cert 段与 `location /files/ { alias }`（daemon 自服务了）；保留 `/` 反代、cookie 透传、`/api/auth` 限流（可选）；MCP 的 `/mcp` 段已随 §17 删除。`nginx-config` CLI 保留，渲染新模板（端口 + public_base_url 仍替换）。**单一真源 = 模板**：docs 指向它，避免双份漂移。
 
 **15.3.4 监听地址。** 源码默认 `host = "127.0.0.1"` 不改（经典模式沿用）；容器内由 entrypoint 种入的 config 设 `host = "0.0.0.0"`。compose `ports: 127.0.0.1:8765:8765`——容器内 bind `0.0.0.0`，Docker 只发布到宿主 loopback，公网不可达，只用户 nginx 能访问。
 
 ### 15.4 容器化交付物
 
 - **`Dockerfile`**：`python:3.12-slim` 基底（源码仍 3.7 兼容，但镜像跑 3.12；3.12 自带 `tomllib`，**零运行时依赖**，无需 `tomli`）；拷 `src/`；非 root 用户；`CMD` 走 entrypoint。
-- **`docker/entrypoint.sh`**：首次运行若 config 缺失 → 用模板 + `secrets.token_hex(32)` 种一份容器友好 config（`host=0.0.0.0` / `port=8765` / `docroot=/data/docroot` / `public_base_url=$PUBLIC_BASE_URL`），建 docroot 目录若缺，再 `exec agent-html-drop serve`；config 已存在则直接 serve（持久 config 优先，env 不覆盖）。
-- **`docker-compose.yaml`**：单 `agent-html-drop` 服务 + 两 bind mount + `ports: 127.0.0.1:8765:8765` + `environment: PUBLIC_BASE_URL` + `healthcheck`（探 `/api/health`）。
+- **`docker/entrypoint.sh`**：首次运行若 config 缺失 → 用模板种一份容器友好配置（不生成凭据；`host=0.0.0.0` / `port=8765` / `docroot=/data/docroot` / `public_base_url=$PUBLIC_BASE_URL`），建 docroot 目录若缺，再 `exec agent-html-drop serve`；凭据只来自环境变量。
+- **`docker-compose.yaml`**：生产默认，单服务 + 两 bind mount + `ports: 127.0.0.1:8765:8765` + 必填密码 / `PUBLIC_BASE_URL` + HTTPS cookie 默认值 + `healthcheck`。`docker-compose.demo.yaml` 单独保留纯 HTTP / 0.0.0.0 的本机 demo，不混入生产默认。
 - **反代片段**：15.3.3 模板的渲染产物，贴进用户现有 nginx。
 
 ### 15.5 数据与卷
@@ -811,18 +821,19 @@ agent-html-drop status
 | docroot（HTML + 批注 sidecar） | `/data/docroot` | `./data/docroot` | daemon 读写 | `tar`/`rsync`，频繁 |
 | config + token（凭据） | `/data/config`（`XDG_CONFIG_HOME=/data/config` → `…/agent-html-drop/config.toml`） | `./data/config` | `0600` | 按 secret 单独备份 |
 
-两者同属一个父目录 `./data/`，compose 里一个 `volumes:` 块搞定；迁移 = `scp` 整个 `./data/` + compose 文件。首次 `docker compose up` 自动生成 token（持久化在 config 卷），后续 `docker compose exec agent-html-drop token show` 取 token 配给 agent。
+两者同属一个父目录 `./data/`，compose 里一个 `volumes:` 块搞定；迁移 = `scp` 整个 `./data/` + compose 文件 + `.env`。首次 `docker compose up` 只种不含凭据的 config；管理密码始终来自 `AGENT_HTML_DROP_PASSWORD`，可用 `token show` 临时查看。
 
 > **uid 对齐（entrypoint 特权降级自愈）**：镜像不带 `USER` 指令，entrypoint 以 root 启动，先 `chown -R 1000:1000 /data` 把 bind mount 的宿主 `./data/` 属主对齐到容器内 app uid（1000），再 `exec gosu ahd` 降权跑 daemon。**宿主 `./data/` 无论原属谁都直接能写，部署无需手动改属主**，daemon 进程本身始终非 root（gosu 装在镜像里）。这是 bind mount 的固有限制（named volume 无此问题但失去「宿主直连备份」便利），用 entrypoint 特权降级消化，而非把坑留给部署者。
 
 ### 15.6 安全模型（沿用 §9.3）
 
-应用层鉴权一条不改：Bearer（MCP + DELETE）、签名批注 cookie、路径穿越 regex、body 上限、cookie 属性（`Secure/HttpOnly/SameSite=Lax`）、CSRF `Origin` 校验——全仍必需，nginx 在不在前面都得有。**唯一变多余的是旧 nginx 模板**（15.3.3 重写处理）。`/files/*` 新增的 daemon 路由同样无 auth，延续「推送即公开」。
+应用层鉴权一条不改：Bearer（`PUT` / `DELETE`）、签名批注 cookie、路径穿越 regex、body 上限、cookie 属性（`Secure/HttpOnly/SameSite=Lax`）、CSRF `Origin` 校验——全仍必需，nginx 在不在前面都得有。**唯一变多余的是旧 nginx 模板**（15.3.3 重写处理）。`/files/*` 新增的 daemon 路由同样无 auth，延续「推送即公开」。
 
 ### 15.7 测试
 
 - **单元**：`/files/<name>` 路由（存在 → 200 `text/html`、缺失 → 404、穿越 → 404、原子写进行中不泄露半文件）；URL 构造改动后（§15.3.2）相关断言更新。沿用 `tests/conftest.py` 的真实配置保护 fixture。
-- **镜像冒烟**（可选，Docker 在场才跑）：build → run → `curl /api/health` 200 → 上传一个 HTML → `curl /files/x.html` 200。
+- **镜像冒烟**（Docker 在场才跑）：build / pull → run → 公开读与密码鉴权 → 真实 PUT / SHA 回滚
+  → 客户端上传 → cookie 批注写 / 删除 → 重启 → 密码轮换。脚本：`scripts/docker-smoke.sh`。
 
 ## 16. 镜像发布流水线（2026-08-03 新增）
 
@@ -848,26 +859,28 @@ agent-html-drop status
 `.github/workflows/release-image.yml`（trigger: `push tags: 'v*'`）：
 
 ```
-push v0.1.0 tag
+push v0.5.0 tag
   │
-  ├─ actions/checkout@v4 (fetch-depth: 0)
-  ├─ docker/setup-qemu-action@v3
-  ├─ docker/setup-buildx-action@v6
-  ├─ docker/login-action@v3 → ghcr.io + GITHUB_TOKEN
-  ├─ docker/metadata-action@v5
-  │     ├ type=semver,pattern={{version}}                       → :v0.1.0
-  │     ├ type=semver,pattern={{major}}.{{minor}}              → :0.1
-  │     ├ type=semver,pattern={{major}}.{{minor}}.{{patch}}    → :0.1.0
+  ├─ actions/checkout@v5 (fetch-depth: 0)
+  ├─ actions/setup-python@v5 → pytest -q（失败即停止，不碰 GHCR）
+  ├─ bash scripts/docker-smoke.sh（本地构建 pre-publish smoke，失败不推镜像）
+  ├─ docker/setup-qemu-action@v4
+  ├─ docker/setup-buildx-action@v4
+  ├─ docker/login-action@v4 → ghcr.io + GITHUB_TOKEN
+  ├─ docker/metadata-action@v6
+  │     ├ type=semver,pattern={{version}}                       → :v0.5.0
+  │     ├ type=semver,pattern={{major}}.{{minor}}              → :0.5
+  │     ├ type=semver,pattern={{major}}.{{minor}}.{{patch}}    → :0.5.0
   │     ├ type=raw,value=latest,enable={{is_default_branch}}    → :latest
   │     └ type=sha,format=short                                → :sha-abc1234
-  ├─ docker/build-push-action@v6
+  ├─ docker/build-push-action@v7
   │     platforms=linux/amd64,linux/arm64
   │     push=true
   │     cache-from=type=gha
   │     cache-to=type=gha,mode=max
   │     provenance=false
   └─ bash scripts/docker-smoke.sh (SMOKE_IMAGE=...:${{ steps.meta.outputs.version }})
-        └─ 拉镜像 → 起容器 → /api/health 200 → /files/x.html 200 → token 64-hex
+        └─ 拉取已发布 tag → 再跑一遍容器冒烟（发布物校验）
 ```
 
 **post-publish smoke**：
@@ -883,8 +896,8 @@ push v0.1.0 tag
    agent-html-drop:
 -    image: agent-html-drop:latest
 -    build: .
-+    image: ghcr.io/yzr95924/agent-html-drop:v0.1.0
-+    # build: .    # 取消注释即可本地 build 覆盖 image
++    image: ghcr.io/yzr95924/agent-html-drop:v0.5.0
++    # build 故意不放进生产 Compose；本地构建见 README 的 docker build
 ```
 
 要点：
@@ -898,7 +911,7 @@ push v0.1.0 tag
 
 加 `SMOKE_IMAGE` 环境变量支持：
 
-- 默认行为不变（`docker build -q -t ahd-smoke:latest .`）——本地开发自测
+- 默认行为不变（`docker build -q -t ahd-smoke:latest .`）——本地开发与 CI pre-publish 自测
 - CI post-publish 设置 `SMOKE_IMAGE=ghcr.io/.../...:vX.Y.Z`，脚本走 `docker pull` 路径
 
 ### 16.5 范围外（v1 不做）
@@ -917,9 +930,147 @@ push v0.1.0 tag
 | 标准 | 测法 |
 |---|---|
 | workflow 文件存在且 YAML 合法 | git push 触发 GitHub Actions schema 校验 |
-| `v0.1.0` tag push 后 GHCR 上有镜像 | push 后访问包页面看到 5 个标签（`v0.1.0` / `0.1` / `0.1.0` / `latest` / `sha-*`） |
-| manifest list 同时支持 amd64 + arm64 | `docker buildx imagetools inspect ghcr.io/yzr95924/agent-html-drop:v0.1.0` 输出含两个平台 |
-| post-publish smoke 通过 | workflow 日志显示 `/api/health` 200、文件读写、token 64-hex |
+| `v0.5.0` tag push 后 GHCR 上有镜像 | push 后访问包页面看到 5 个标签（`v0.5.0` / `0.5` / `0.5.0` / `latest` / `sha-*`） |
+| manifest list 同时支持 amd64 + arm64 | `docker buildx imagetools inspect ghcr.io/yzr95924/agent-html-drop:v0.5.0` 输出含两个平台 |
+| post-publish smoke 通过 | workflow 日志显示公开读、密码鉴权、PUT / SHA 回滚、批注写、重启与密码轮换全部通过 |
 | 别人 clone repo + `docker compose up -d` 起得来 | 干净容器 / 干净机器手测（不需要 build） |
 | 现有 pytest 全过 | `pytest` 不变 |
+
+## 17. 2026-12-12 变更：移除 MCP，agent 入口改为单文件 CLI
+
+**决策**：MCP 层整体删除——`mcp_handler.py`、`auth_upload.py`、`POST /mcp`、
+`?upload=<cap>` capability 旁路、`prepare_upload`；agent 侧改用 stdlib-only 的单文件客户端
+`client/html-drop.py`。
+
+**理由**：真正的字节传输本来就走 `PUT /files/<name>`，MCP 只搬运约 80 字节元数据；保留它意味着
+每个 agent harness 都要配一次 MCP，上传要三步（`prepare_upload` → `curl` → `upload_html`）。
+CLI 把三步合成一条命令，正确性不再依赖模型算对 sha256 / 文件名 / host。
+
+**客户端**（`client/html-drop.py`，Python 3.8+，零第三方依赖，不 import 服务端包）：
+
+| 命令 | 行为 |
+| --- | --- |
+| `html-drop push FILE [--name N] [--no-clobber]` | 流式计算本地 sha256 → `PUT /files/<name>`（默认 `force=true`）→ 比对响应 sha256 → stdout 打公开 URL |
+| `html-drop ls [--json]` | `GET /api/files` |
+| `html-drop rm NAME` | `DELETE /api/files/<name>` |
+| `html-drop url NAME` | `GET /api/health` 取 `public_base_url`，拼 `/files/<name>` |
+| `html-drop annotations NAME [--json]` | `GET /api/files/<name>/annotations` |
+| `html-drop annotation-rm NAME ID` | `DELETE /api/files/<name>/annotations/<id>`（Bearer 特权删除） |
+
+配置只读环境变量 `AGENT_HTML_DROP_URL` / `AGENT_HTML_DROP_TOKEN`，token 不进命令行。
+退出码：0 成功 / 1 请求失败 / 2 用法或配置错误。
+分发方式是手动拷贝单文件；不做 daemon 下载路由、PyPI 发布、自更新。
+
+**服务端 delta**：
+
+- `GET /api/health` 返回 `{status, version, public_base_url}`（客户端 `url` 命令用）。
+- `DELETE /api/files/<name>/annotations/<id>` 增加 Bearer 分支；cookie 分支维持 CSRF。
+  单用户模型下两条路径都无需 author 比对。
+- `PUT /files/<name>` 只认 Bearer；capability 分支删除。
+- nginx 模板：删 `location /mcp`；`location /` 增加 `client_max_body_size {{MAX_FILE_SIZE}}`
+  （nginx 默认 1m，否则超过 1 MB 的上传在边缘 413）。渲染参数由 `config.max_file_size` 提供。
+- daemon 基线 Python 3.12；`_compat.py` 只依赖 stdlib `tomllib`（删除 tomli 兜底）。
+
+**验证**：`pytest` 全量通过，其中 `tests/test_client.py` 对真实 daemon（`port=0`）跑客户端
+子进程，覆盖上传 / 覆盖 / 409 / 大文件流式 / 列表 / 删除 / URL / 批注增删。
 | README 把安装步骤更新到「clone + 编辑 compose + up」 | 文档审阅 |
+## 18. 2026-12-12 变更：Docker 管理密码由环境变量注入
+
+### 问题定义
+
+Docker 首次启动会生成随机 token，写入 `config.toml` 并打印到启动日志。部署者无法通过
+Compose 固定管理密码，轮换又依赖容器内 CLI。批注 cookie 的签名密钥还会回读默认配置路径，
+使用 `--config` 启动时与实际凭据不一致；cookie 本身也携带了 token 明文。
+
+目标：
+
+1. Compose 环境变量是 Docker 部署唯一生效的管理密码；
+2. 密码缺失或无法通过 HTTP 传输时拒绝启动，不回退到旧 token；
+3. 上传、删除、批注登录和运维 API 使用同一密码；
+4. 公开 HTML 与文件列表继续免鉴权；
+5. 密码不写入配置、不进入日志、不进入 cookie。
+
+非目标：改变非 Docker 部署的 `config.toml` token 机制；给公开阅读增加登录；自动轮换密码。
+
+### 备选方案
+
+| 备选 | 取舍 |
+| --- | --- |
+| 继续随机生成并持久化 token | 无需部署配置，但密码不固定，仍需容器内查询和轮换 |
+| 首次启动把环境变量写入 `config.toml` | 看似固定，后续环境变量与文件可能漂移 |
+| 环境变量在每次启动时覆盖运行时凭据 | 密码来源唯一，改密码后行为确定，配置中不保留秘密 |
+
+选择第三项。环境变量覆盖只发生在进程内，不改写配置文件。
+
+### 最终方案
+
+1. `AGENT_HTML_DROP_PASSWORD` 必须非空，只允许可打印 ASCII 字符，不允许空格；个人密码可用，非法值使容器和 daemon 拒绝启动；
+2. Docker entrypoint 只生成不含凭据的容器配置，不再生成或打印 token；
+3. `serve` 在配置校验前应用环境变量，HTTP 鉴权、批注登录和运维 API 都读取覆盖后的凭据；
+4. 环境变量生效时，`token show` 输出实际密码，`token rotate` 拒绝执行，`status` 显示密码来源；
+5. 批注 cookie 只包含随机 nonce、过期时间和 HMAC 签名，签名密钥由当前密码派生，不再回读配置文件；
+6. 密码不变时，重启不使有效 cookie 失效；密码改变后，旧 Bearer 和旧 cookie 同时失效。
+
+#### 影响与兼容
+
+Docker 部署必须在 `.env` 中提供密码。现有 `config.toml` 中的 token 保留但不生效，旧批注
+cookie 需要重新登录。非 Docker 部署继续使用配置文件 token。客户端保留
+`AGENT_HTML_DROP_TOKEN` 变量名，其值改为管理密码。
+
+`GET /`、`GET /api/files`、`GET /api/health`、`GET /files/*` 和批注读取接口继续公开。
+
+### DFX 分析
+
+#### 性能与容量
+
+密码校验和 cookie 签名沿用 SHA-256 与常量时间比较，没有新增存储或远程依赖，容量影响可忽略。
+
+#### 可靠性
+
+缺失、含空格或非 ASCII 的密码在启动阶段失败。daemon 不回退到配置文件中的
+旧 token，避免运行中的凭据与部署配置不一致。
+
+#### 安全与合规
+
+Bearer 比较继续使用 `hmac.compare_digest`。密码不写入 `config.toml`、启动日志或 session
+cookie。个人密码允许复用，安全性由部署者按内容敏感度取舍；环境变量仍可被具有 Docker
+管理权限的进程读取，生产环境继续在边缘 nginx 终结 TLS。
+
+#### 可服务性
+
+`status` 显示密码来自环境变量还是配置文件，不输出密码。`token show` 只用于明确需要明文
+查看的场景；`token rotate` 在环境变量生效时拒绝执行，并提示修改 Compose 配置。
+
+#### 可测试性
+
+配置层覆盖密码校验；CLI 覆盖运行时覆盖、查询、轮换和状态；认证层覆盖 cookie 不透明性、
+过期、篡改和改密码失效；API 覆盖真实配置对象下的批注流程；发布工作流推送镜像前跑全量
+pytest；Docker 冒烟覆盖启动失败、公开读取、密码鉴权、真实上传 / 覆盖 / SHA 回滚、
+cookie 批注写、删除、重启持久化和密码轮换。
+
+
+## 19. 2026-12-12 收尾修复
+
+### 问题定义
+
+收尾审查发现四类会在长期使用中伤及数据、凭据或可用性的问题：
+
+1. 大小写变体强制覆盖先删旧文件，后续 SHA / 大小 / 写盘失败时旧 HTML 已丢失；
+2. 批注作者是公开的管理密码 SHA-256 前缀，个人密码场景下形成离线猜解校验值，换密码后旧批注也失去管理权；
+3. 根 Compose 实际是纯 HTTP demo，README 却按生产说明，测试和发布门禁也未覆盖真实写路径；
+4. 批注 sidecar 损坏被当成空列表、删除失败被当成成功；非流式接口在鉴权前可读取 64 KiB 以上 body。
+
+### 最终方案
+
+1. PUT 不再预先删除大小写变体；底层 `upload_stream` 在完整写入、大小和 SHA 校验通过后，对已存在的实际文件名做原子替换。失败时旧 HTML 与 sidecar 不变。
+2. 批注作者固定为 `owner`，不再从密码派生；单用户模型下有效 session 可管理全部批注。旧 `tk_*` 作者在读取时归一化。
+3. sidecar 缺失仍表示空；存在但损坏时抛 `AnnotationStorageError`，API 返回 500。删除 HTML 后 sidecar 清理失败返回 `annotation_cleanup_failed`。公开 HTML 读取在 sidecar 损坏时降级为不注入 viewer。
+4. 非流式路由的 body 上限固定为 64 KiB，与 HTML 流式上传的 `max_file_size` 分离，鉴权前不再分配几十 MB。
+5. 根 Compose 收口为生产默认；本机 demo 移到 `docker-compose.demo.yaml`。发布工作流推送镜像前跑 pytest；容器冒烟覆盖真实 PUT、客户端上传、批注写、删除、重启和密码轮换。
+6. UI 增加文件列表重试、批注加载失败保留旧数据、重复提交保护、收起侧栏 inert / 焦点转移、窄屏批注浮层约束和剪贴板失败反馈。
+
+### 影响与兼容
+
+已有 `.meta` 无需离线迁移：读取时把旧作者归一化为 `owner`，下一次写入落盘。API 返回的 `author`
+从 `tk_*` 变为 `owner`；有效 session 的权限由“作者匹配”变为“单用户 owner 可管理全部批注”。
+生产部署必须使用根 Compose 并设置 `PUBLIC_BASE_URL`；本机 HTTP 只能使用 demo 文件。

@@ -14,9 +14,8 @@ from agent_html_drop.storage import annotations as anno_store
 
 
 @pytest.fixture
-def cfg_factory(tmp_path, monkeypatch):
-    """Factory that builds a Config with tmp paths; monkeypatches config.load_config."""
-    from agent_html_drop import config as cfg_mod
+def cfg_factory(tmp_path):
+    """Factory that builds a Config with tmp paths."""
     from agent_html_drop import _legacy_storage as storage
 
     def _make(docroot_files=None, token="test-token-abc"):
@@ -40,7 +39,6 @@ def cfg_factory(tmp_path, monkeypatch):
             extra_top={},
             extra_auth={},
         )
-        monkeypatch.setattr(cfg_mod, "load_config", lambda *args: cfg)
         return cfg
 
     return _make
@@ -156,6 +154,9 @@ def _delete(host, port, path, headers=None):
 
 
 def test_auth_correct_token_sets_cookie(http_server):
+    # goal: the management password exchanges for a browser session
+    # case: POST /api/auth carries the effective Bearer credential
+    # checks: cookie attributes are correct and the password is not exposed
     srv, cfg = http_server
     host, port = srv.server_address
     conn, response = _post(
@@ -173,6 +174,7 @@ def test_auth_correct_token_sets_cookie(http_server):
         assert "Secure" in set_cookie
         assert "SameSite=Lax" in set_cookie
         assert "Max-Age=1800" in set_cookie
+        assert cfg.token not in set_cookie
     finally:
         response.read()
         conn.close()
@@ -264,7 +266,7 @@ def test_list_files_includes_annotation_count_nonzero(http_server):
 
     srv, cfg = http_server
     anno_store.add(
-        Path(cfg.docroot), "design.html", "quote", "comment", "any-token"
+        Path(cfg.docroot), "design.html", "quote", "comment"
     )
     host, port = srv.server_address
     conn, response = _get(host, port, "/api/files")
@@ -294,8 +296,8 @@ def _patch(host, port, path, body=b"", headers=None):
 def test_get_annotations_public_returns_list(http_server):
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    anno_store.add(docroot, "design.html", "q1", "c1", "tok-x")
-    anno_store.add(docroot, "design.html", "q2", "c2", "tok-y")
+    anno_store.add(docroot, "design.html", "q1", "c1")
+    anno_store.add(docroot, "design.html", "q2", "c2")
     host, port = srv.server_address
     conn, response = _get(host, port, "/api/files/design.html/annotations")
     try:
@@ -326,7 +328,7 @@ def test_post_annotation_without_cookie_returns_401(http_server):
 
 def test_post_annotation_with_cookie_and_origin_creates(http_server):
     """End-to-end: get a cookie via /api/auth, then POST annotation."""
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
     srv, cfg = http_server
     host, port = srv.server_address
     # Step 1: get cookie.
@@ -364,13 +366,13 @@ def test_post_annotation_with_cookie_and_origin_creates(http_server):
         data = json.loads(response.read())
         assert data["quote"] == "sudo mkdir"
         assert data["comment"] == "change"
-        assert data["author"].startswith("tk_")
+        assert data["author"] == anno_store.ANNO_AUTHOR
     finally:
         conn.close()
 
 
 def test_post_annotation_with_wrong_origin_returns_403(http_server):
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
     srv, cfg = http_server
     host, port = srv.server_address
     conn, response = _post(
@@ -407,10 +409,10 @@ def test_post_annotation_with_wrong_origin_returns_403(http_server):
         conn.close()
 
 
-def test_patch_annotation_by_author_updates_comment(http_server):
+def test_patch_annotation_with_valid_cookie_updates_comment(http_server):
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    entry = anno_store.add(docroot, "design.html", "q", "old", cfg.token)
+    entry = anno_store.add(docroot, "design.html", "q", "old")
 
     from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
     cookie_value = sign_cookie(cfg.token)
@@ -436,10 +438,17 @@ def test_patch_annotation_by_author_updates_comment(http_server):
         response.read()
 
 
-def test_patch_by_other_token_returns_403(http_server):
+def test_patch_legacy_author_after_password_rotation(http_server):
+    # goal: password rotation must not lock the owner out of old annotations
+    # case: sidecar carries the legacy tk_<sha256> author
+    # checks: a valid current cookie edits it and the author becomes stable
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    entry = anno_store.add(docroot, "design.html", "q", "old", "other-token")
+    entry = anno_store.add(docroot, "design.html", "q", "old")
+    meta = docroot / "design.html.meta"
+    doc = json.loads(meta.read_text(encoding="utf-8"))
+    doc["annotations"][0]["author"] = "tk_1234abcd"
+    meta.write_text(json.dumps(doc), encoding="utf-8")
 
     from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
     cookie_value = sign_cookie(cfg.token)
@@ -449,7 +458,7 @@ def test_patch_by_other_token_returns_403(http_server):
         host,
         port,
         "/api/files/design.html/annotations/" + entry["id"],
-        body=b'{"comment":"hijacked"}',
+        body=b'{"comment":"new"}',
         headers={
             "Cookie": ANNO_COOKIE_NAME + "=" + cookie_value,
             "Content-Type": "application/json",
@@ -458,15 +467,18 @@ def test_patch_by_other_token_returns_403(http_server):
         },
     )
     try:
-        assert response.status == 403
+        assert response.status == 200
+        data = json.loads(response.read())
+        assert data["comment"] == "new"
+        assert data["author"] == anno_store.ANNO_AUTHOR
     finally:
         response.read()
 
 
-def test_delete_annotation_by_author_succeeds(http_server):
+def test_delete_annotation_with_cookie_succeeds(http_server):
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    entry = anno_store.add(docroot, "design.html", "q", "c", cfg.token)
+    entry = anno_store.add(docroot, "design.html", "q", "c")
 
     from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
     cookie_value = sign_cookie(cfg.token)
@@ -490,6 +502,60 @@ def test_delete_annotation_by_author_succeeds(http_server):
             assert anno_store.count(docroot, "design.html") == 0
         finally:
             response.read()
+    finally:
+        conn.close()
+
+
+def test_delete_annotation_with_bearer_succeeds(http_server):
+    # goal: the agent Bearer path can delete annotations
+    # case: DELETE carries the management Bearer
+    # checks: 200 {"deleted": true}; entry gone
+    srv, cfg = http_server
+    docroot = Path(cfg.docroot)
+    entry = anno_store.add(docroot, "design.html", "q", "c")
+    host, port = srv.server_address
+    conn, response = _delete(
+        host, port,
+        "/api/files/design.html/annotations/" + entry["id"],
+        headers={"Authorization": "Bearer " + cfg.token},
+    )
+    try:
+        assert response.status == 200
+        assert json.loads(response.read()) == {"deleted": True}
+        assert anno_store.count(docroot, "design.html") == 0
+    finally:
+        conn.close()
+
+
+def test_delete_annotation_with_bearer_missing_id_returns_404(http_server):
+    # goal: Bearer delete reports a missing annotation distinctly
+    # case: DELETE a never-existing id with the master Bearer
+    # checks: 404 not_found (not the cookie path's 403)
+    srv, cfg = http_server
+    host, port = srv.server_address
+    conn, response = _delete(
+        host, port,
+        "/api/files/design.html/annotations/NOPE",
+        headers={"Authorization": "Bearer " + cfg.token},
+    )
+    try:
+        assert response.status == 404
+        assert json.loads(response.read())["error"] == "not_found"
+    finally:
+        conn.close()
+
+
+def test_delete_annotation_without_auth_returns_401(http_server):
+    # goal: keep annotation deletion gated when neither secret is presented
+    # case: DELETE without Bearer and without session cookie
+    # checks: 401 unauthorized
+    srv, _ = http_server
+    host, port = srv.server_address
+    conn, response = _delete(
+        host, port, "/api/files/design.html/annotations/NOPE",
+    )
+    try:
+        assert response.status == 401
     finally:
         conn.close()
 
@@ -585,7 +651,7 @@ def test_patch_annotation_with_json_string_returns_400(http_server):
     from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    entry = anno_store.add(docroot, "design.html", "q", "old", cfg.token)
+    entry = anno_store.add(docroot, "design.html", "q", "old")
     cookie_value = sign_cookie(cfg.token)
 
     host, port = srv.server_address
@@ -619,7 +685,7 @@ def test_patch_annotation_with_json_string_returns_400(http_server):
 def test_delete_file_with_cookie_deletes_html_and_cascades_meta(http_server):
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    anno_store.add(docroot, "design.html", "q", "c", cfg.token)
+    anno_store.add(docroot, "design.html", "q", "c")
     assert (docroot / "design.html.meta").exists()
 
     from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
@@ -642,7 +708,80 @@ def test_delete_file_with_cookie_deletes_html_and_cascades_meta(http_server):
         conn.close()
 
 
-def test_delete_file_without_cookie_or_bearer_returns_401(http_server):
+def test_public_annotations_never_expose_a_password_hash(http_server):
+    # goal: public reads must not become an offline password oracle
+    # case: legacy sidecar contains a tk_<password-hash> author
+    # checks: API normalizes it to the fixed owner label
+    srv, cfg = http_server
+    docroot = Path(cfg.docroot)
+    entry = anno_store.add(docroot, "design.html", "q", "c")
+    meta = docroot / "design.html.meta"
+    doc = json.loads(meta.read_text(encoding="utf-8"))
+    doc["annotations"][0]["author"] = "tk_1234abcd"
+    meta.write_text(json.dumps(doc), encoding="utf-8")
+    host, port = srv.server_address
+    conn, response = _get(host, port, "/api/files/design.html/annotations")
+    try:
+        assert response.status == 200
+        data = json.loads(response.read())
+        assert data["annotations"][0]["id"] == entry["id"]
+        assert data["annotations"][0]["author"] == anno_store.ANNO_AUTHOR
+    finally:
+        conn.close()
+
+
+def test_corrupt_annotation_sidecar_is_reported_and_html_stays_public(http_server):
+    # goal: corruption must not look like an empty annotation list
+    # case: GET annotations while the sidecar is malformed
+    # checks: API returns 500; public HTML read still succeeds
+    srv, cfg = http_server
+    docroot = Path(cfg.docroot)
+    (docroot / "design.html.meta").write_text("{broken", encoding="utf-8")
+    host, port = srv.server_address
+
+    conn, response = _get(host, port, "/api/files/design.html/annotations")
+    try:
+        assert response.status == 500
+        assert json.loads(response.read())["error"] == "annotation_storage_error"
+    finally:
+        conn.close()
+
+    conn, response = _get(host, port, "/files/design.html")
+    try:
+        assert response.status == 200
+        assert b"Design" in response.read()
+    finally:
+        conn.close()
+
+
+def test_delete_file_reports_annotation_cleanup_failure(http_server, monkeypatch):
+    # goal: HTML deletion must not claim annotations were cascaded
+    # case: the .meta unlink fails after the HTML has been removed
+    # checks: 500 annotation_cleanup_failed and the sidecar remains visible
+    srv, cfg = http_server
+    docroot = Path(cfg.docroot)
+    anno_store.add(docroot, "design.html", "q", "c")
+
+    def boom(docroot_path, name):
+        raise anno_store.AnnotationStorageError("simulated unlink failure")
+
+    monkeypatch.setattr(anno_store, "delete_all_for", boom)
+    host, port = srv.server_address
+    conn, response = _delete(
+        host, port, "/api/files/design.html",
+        headers={"Authorization": "Bearer " + cfg.token},
+    )
+    try:
+        assert response.status == 500
+        data = json.loads(response.read())
+        assert data["error"] == "annotation_cleanup_failed"
+        assert not (docroot / "design.html").exists()
+        assert (docroot / "design.html.meta").exists()
+    finally:
+        conn.close()
+
+
+def test_delete_annotation_without_cookie_or_bearer_returns_401(http_server):
     srv, cfg = http_server
     host, port = srv.server_address
     conn, response = _delete(host, port, "/api/files/design.html")
@@ -680,7 +819,7 @@ def test_delete_file_with_bearer_still_works_and_cascades(http_server):
     """Agent path (Bearer) is unchanged and also cascades .meta cleanup."""
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    anno_store.add(docroot, "design.html", "q", "c", cfg.token)
+    anno_store.add(docroot, "design.html", "q", "c")
     host, port = srv.server_address
     conn, response = _delete(
         host, port, "/api/files/design.html",

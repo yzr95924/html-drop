@@ -1,31 +1,42 @@
-/* agent-html-drop management page.
- *
- * Read-only: lists files via GET /api/files (no auth — public metadata for
- * a docroot nginx already serves unauthenticated at /files/*). No delete /
- * upload buttons — those go through agent MCP, see README.
- *
- * Talks to /api/files with no credential header. All errors surface as
- * a toast.
+/* Management page: file list, document preview and optional annotations.
+ * Uploads use the html-drop client; HTML deletion requires annotation mode.
  */
 (function () {
   "use strict";
 
-  // --- DOM refs ----------------------------------------------------------
-  var $tbody = document.getElementById("file-tbody");
+  var $fileList = document.getElementById("file-list");
+  var $fileCount = document.getElementById("file-count");
+  var $filesTitle = document.getElementById("files-title");
+  var $filesSearch = document.getElementById("files-search");
+  var $searchOpen = document.getElementById("file-search-open");
+  var $searchInput = document.getElementById("file-search");
+  var $searchClose = document.getElementById("file-search-close");
+  var $searchCount = document.getElementById("file-search-count");
+  var $searchEmpty = document.getElementById("search-empty");
   var $empty = document.getElementById("empty-state");
   var $loadError = document.getElementById("load-error");
-  var $table = document.getElementById("file-table");
+  var $loadErrorText = document.getElementById("load-error-text");
+  var $loadRetry = document.getElementById("load-retry");
   var $previewSection = document.getElementById("preview-section");
+  var $previewEmpty = document.getElementById("preview-empty");
   var $previewName = document.getElementById("preview-name");
+  var $filesCollapse = document.getElementById("files-collapse");
+  var $filesExpand = document.getElementById("files-expand");
+  var $previewCopy = document.getElementById("preview-copy");
   var $previewFrame = document.getElementById("preview-frame");
+  var $previewBack = document.getElementById("preview-back");
+  var $previewMore = document.getElementById("preview-more");
+  var $previewMenu = document.getElementById("preview-menu");
   var $toast = document.getElementById("toast");
 
-  // Iframe must allow same-origin so we can DOM-walk its content for
-  // annotation highlighting. The HTML markup sets sandbox="allow-same-origin";
-  // we enforce it here as well in case the markup drifts.
-  $previewFrame.setAttribute("sandbox", "allow-same-origin");
+  // name -> {url, title, ...} from the last /api/files response. The
+  // preview toolbar copies / opens the *server-reported* public URL, not
+  // location.origin (they differ when the daemon is reached directly).
+  var fileIndex = {};
+  var searchQuery = "";
 
-  // --- helpers -----------------------------------------------------------
+  // DOM-walking the iframe requires same-origin; enforce it if markup drifts.
+  $previewFrame.setAttribute("sandbox", "allow-same-origin");
 
   function toast(msg, isError) {
     $toast.textContent = msg;
@@ -36,10 +47,7 @@
   }
 
   function api(method, path) {
-    // No credential header — list is public. A 401 here would mean the
-    // daemon is an older build that still requires a token; surface a
-    // version-mismatch hint instead of asking for one (we deliberately
-    // don't show a token input any more).
+    // A 401 means an old daemon still expects a token; never prompt in UI.
     var headers = { "Content-Type": "application/json" };
     return fetch(path, { method: method, headers: headers })
       .then(function (r) {
@@ -57,13 +65,6 @@
       });
   }
 
-  function fmtSize(n) {
-    if (n < 1024) return n + " B";
-    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
-    return (n / (1024 * 1024)).toFixed(1) + " MB";
-  }
-
-  // Absolute timestamp — used as the title (tooltip) for relative time.
   function fmtTimeAbs(unix) {
     var d = new Date(unix * 1000);
     var pad = function (n) { return n < 10 ? "0" + n : n; };
@@ -71,163 +72,186 @@
       + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
   }
 
-  // Relative timestamp — falls back to absolute for anything > 30 days.
-  // Locale-free so it matches the rest of the UI (zh-CN dates are scattered
-  // around in Chinese; mixing English "minutes ago" would feel inconsistent).
-  function fmtTimeRel(unix) {
-    var now = Math.floor(Date.now() / 1000);
-    var delta = now - unix;
-    if (delta < 0) return fmtTimeAbs(unix); // clock skew — show absolute
-    if (delta < 60) return "刚刚";
-    if (delta < 3600) return Math.floor(delta / 60) + " 分钟前";
-    if (delta < 86400) return Math.floor(delta / 3600) + " 小时前";
-    if (delta < 30 * 86400) return Math.floor(delta / 86400) + " 天前";
-    return fmtTimeAbs(unix);
+  function makeFileItem(file) {
+    var item = document.createElement("div");
+    item.className = "file-item";
+    item.setAttribute("data-name", file.name);
+    item.setAttribute("tabindex", "0");
+    item.setAttribute("role", "button");
+    item.setAttribute("aria-label", "预览 " + file.name);
+
+    var copy = document.createElement("div");
+    copy.className = "file-copy";
+    var name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = file.name;
+    copy.appendChild(name);
+    if (file.title) {
+      var meta = document.createElement("span");
+      meta.className = "file-meta";
+      meta.textContent = file.title;
+      copy.appendChild(meta);
+    }
+    item.appendChild(copy);
+    item.title = "最后更新 " + fmtTimeAbs(file.mtime);
+
+    if (file.annotation_count > 0) {
+      var count = document.createElement("span");
+      count.className = "anno-count";
+      count.textContent = file.annotation_count + " 条批注";
+      item.appendChild(count);
+    }
+
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger row-delete";
+    delBtn.textContent = "删除";
+    delBtn.setAttribute("aria-label", "删除 " + file.name);
+    delBtn.onclick = function (ev) {
+      ev.stopPropagation();
+      deleteFile(file.name);
+    };
+    item.appendChild(delBtn);
+    return item;
   }
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+  function applySearchFilter() {
+    var items = $fileList.querySelectorAll(".file-item");
+    var matches = 0;
+    Array.prototype.forEach.call(items, function (item) {
+      var name = item.getAttribute("data-name").toLowerCase();
+      var visible = !searchQuery || name.indexOf(searchQuery) >= 0;
+      item.hidden = !visible;
+      if (visible) matches += 1;
     });
+    $fileCount.textContent = items.length ? String(items.length) : "";
+    $searchCount.textContent = searchQuery ? matches + " / " + items.length : "";
+    $searchEmpty.hidden = !(searchQuery && !matches);
   }
 
-  // --- actions ------------------------------------------------------------
+  function openSearch() {
+    if ($searchOpen.hidden) return;
+    $filesTitle.hidden = true;
+    $filesSearch.hidden = false;
+    $searchInput.focus();
+  }
+
+  function closeSearch() {
+    searchQuery = "";
+    $searchInput.value = "";
+    $filesSearch.hidden = true;
+    $filesTitle.hidden = false;
+    applySearchFilter();
+  }
+
+  $searchOpen.onclick = openSearch;
+  $searchClose.onclick = closeSearch;
+  $searchInput.oninput = function () {
+    searchQuery = $searchInput.value.trim().toLowerCase();
+    applySearchFilter();
+  };
 
   function loadFiles() {
     $loadError.hidden = true;
+    $fileCount.textContent = "加载中…";
+    $fileList.setAttribute("aria-busy", "true");
     api("GET", "/api/files").then(function (data) {
       var files = data.files || [];
-      $tbody.innerHTML = "";
+      fileIndex = {};
+      files.forEach(function (f) { fileIndex[f.name] = f; });
+      $fileList.innerHTML = "";
+      $fileList.setAttribute("aria-busy", "false");
       if (!files.length) {
+        $fileCount.textContent = "";
         $empty.hidden = false;
-        $table.hidden = true;
+        $searchOpen.hidden = true;
+        closeSearch();
+        clearPreview();
         return;
       }
       $empty.hidden = true;
-      $table.hidden = false;
+      $searchOpen.hidden = false;
       files.forEach(function (f) {
-        var tr = document.createElement("tr");
-        tr.setAttribute("data-name", f.name);
-        tr.setAttribute("tabindex", "0");
-        tr.setAttribute("role", "button");
-        tr.setAttribute("aria-label", "预览 " + f.name);
-
-        // Name (clickable anchor for keyboard / right-click "open in new tab";
-        // row click is the primary action). Title is a dim parenthetical.
-        var tdName = document.createElement("td");
-        var nameLink = document.createElement("a");
-        nameLink.href = "#";
-        nameLink.setAttribute("data-name", f.name);
-        nameLink.textContent = f.name;
-        tdName.appendChild(nameLink);
-        if (f.title) {
-          tdName.appendChild(document.createTextNode(" "));
-          var sub = document.createElement("span");
-          sub.className = "row-title";
-          sub.textContent = "(" + f.title + ")";
-          tdName.appendChild(sub);
-        }
-
-        var tdSize = document.createElement("td");
-        tdSize.textContent = fmtSize(f.size);
-
-        var tdTime = document.createElement("td");
-        tdTime.textContent = fmtTimeRel(f.mtime);
-        tdTime.title = fmtTimeAbs(f.mtime);
-
-        // Annotation count — clicking jumps to anno mode + opens the file.
-        // 0 = no link (greyed). Anything else is a button-style link.
-        var tdAnno = document.createElement("td");
-        if (f.annotation_count > 0) {
-          var annoLink = document.createElement("a");
-          annoLink.href = "#";
-          annoLink.className = "anno-count";
-          annoLink.setAttribute("data-name", f.name);
-          annoLink.textContent = f.annotation_count + " 条";
-          tdAnno.appendChild(annoLink);
-        } else {
-          tdAnno.textContent = "—";
-          tdAnno.className = "row-dim";
-        }
-
-        // Copy-URL action — small button, inline with the row.
-        var tdActions = document.createElement("td");
-        var copyBtn = document.createElement("button");
-        copyBtn.type = "button";
-        copyBtn.className = "row-action";
-        copyBtn.textContent = "复制 URL";
-        copyBtn.title = f.url;
-        copyBtn.setAttribute("aria-label", "复制 " + f.name + " 公开 URL");
-        copyBtn.onclick = function (ev) {
-          ev.stopPropagation();   // don't bubble to row preview
-          copyUrl(f.url);
-        };
-        tdActions.appendChild(copyBtn);
-        // Delete action — always rendered, shown only in anno mode via the
-        // body.anno-mode class (see style.css .row-delete). Render-time
-        // gating would never show it: loadFiles runs once on page load
-        // when mode is still 'read', and setMode doesn't re-render the
-        // table. Deletion needs the anno session cookie (api._make_delete_file).
-        var delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "row-action danger row-delete";
-        delBtn.textContent = "删除";
-        delBtn.setAttribute("aria-label", "删除 " + f.name);
-        delBtn.onclick = function (ev) {
-          ev.stopPropagation();   // don't bubble to row preview
-          deleteFile(f.name);
-        };
-        tdActions.appendChild(delBtn);
-
-        tr.appendChild(tdName);
-        tr.appendChild(tdSize);
-        tr.appendChild(tdTime);
-        tr.appendChild(tdAnno);
-        tr.appendChild(tdActions);
-        $tbody.appendChild(tr);
+        $fileList.appendChild(makeFileItem(f));
       });
-      // Restore last-opened file if it's still in the list. This runs
-      // once at page load — preview() captures the new scroll position,
-      // and the iframe `load` handler restores the saved Y. Without this
-      // the user has to click the file again on every reload, which
-      // defeats "I was reading this yesterday" continuity.
+      applySearchFilter();
       var last = lsStr(LS_LAST_FILE, "");
-      if (last && files.some(function (f) { return f.name === last; })) {
-        preview(last);
-      }
+      var hasLast = files.some(function (f) { return f.name === last; });
+      preview(hasLast ? last : files[0].name);
     }).catch(function (err) {
-      // api() already toasted; also surface an inline error in the table
-      // area so the user can see "list failed to load" even after the
-      // toast disappears (toast = transient, inline = state).
-      $tbody.innerHTML = "";
-      $table.hidden = true;
+      $fileList.innerHTML = "";
+      $fileList.setAttribute("aria-busy", "false");
+      $fileCount.textContent = "";
+      $searchOpen.hidden = true;
+      closeSearch();
       $empty.hidden = true;
-      $loadError.textContent =
+      $loadErrorText.textContent =
         "加载文件列表失败：" + (err && err.message ? err.message : "网络错误");
       $loadError.hidden = false;
     });
   }
 
+  $loadRetry.onclick = loadFiles;
+
   function preview(name) {
+    var alreadyOpen = annoCurrentFile === name && !$previewSection.hidden;
+    document.body.setAttribute("data-view", "preview");
+    if (alreadyOpen) return;
+    var file = fileIndex[name] || {};
+    $previewEmpty.hidden = true;
     $previewSection.hidden = false;
-    $previewName.textContent = "(" + name + ")";
-    $previewFrame.src = "/files/" + encodeURIComponent(name);
-    // Remember which file the user opened last so a reload can put them
-    // back. The scroll position is restored separately, after the iframe
-    // loads (see onIframeLoad below) — it depends on the new document
-    // having a measurable scrollHeight.
+    applyFilesCollapsed();
+    $previewName.textContent = name;
+    $previewCopy.dataset.url = file.url || "";
+    $previewCopy.disabled = !file.url;
+    setPreviewMenu(false);
+
+    Array.prototype.forEach.call($fileList.children, function (item) {
+      item.classList.toggle("selected", item.getAttribute("data-name") === name);
+    });
+
+    var isNewFile = lsStr(LS_LAST_FILE, "") !== name;
     lsSetStr(LS_LAST_FILE, name);
-    lsSetNumber(LS_LAST_SCROLL, 0);   // reset on file switch
-    // Scroll the preview into view. Without this, on a viewport where
-    // the file table fills the fold, clicking a filename reveals the
-    // iframe but the user has to manually scroll down to see it — the
-    // hidden→visible transition is meaningless if it's offscreen.
-    // Defer to next tick so the unhide + iframe src change settle first.
-    setTimeout(function () {
-      $previewSection.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 0);
+    if (isNewFile) lsSetNumber(LS_LAST_SCROLL, 0);
+
+    annoEntries = [];
+    annoCurrentFile = name;
+    renderAnnoList();
+    hidePreviewPopover();
+    $previewFrame.src = "/files/" + encodeURIComponent(name);
   }
 
+  function clearPreview() {
+    $previewSection.hidden = true;
+    $previewEmpty.hidden = false;
+    applyFilesCollapsed();
+    document.body.setAttribute("data-view", "files");
+    annoCurrentFile = null;
+    annoEntries = [];
+    $annoList.innerHTML = "";
+    pendingQuote = null;
+    hideAddFab();
+    hidePreviewPopover();
+    applyAnnoSidebarVisibility();
+  }
+
+  function setPreviewMenu(open) {
+    $previewMenu.hidden = !open;
+    $previewMore.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+
+  $previewMore.onclick = function () {
+    setPreviewMenu($previewMenu.hidden);
+  };
+
+  $previewBack.onclick = function () {
+    document.body.setAttribute("data-view", "files");
+    hidePreviewPopover();
+  };
+
+  $previewCopy.onclick = function () {
+    if (this.dataset.url) copyUrl(this.dataset.url);
+  };
   function copyUrl(url) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(url).then(
@@ -243,24 +267,24 @@
     if (!window.confirm("删除 " + name + "?\n此操作同时清除该文档的批注,不可恢复。")) return;
     fetch("/api/files/" + encodeURIComponent(name), {
       method: "DELETE",
-      credentials: credentials(),
+      credentials: "include",
       headers: { "Origin": originFor() },
     }).then(function (r) {
       if (r.status === 200) {
         toast("已删除 " + name);
-        // If the deleted file was open in the preview, drop it. Clear the
-        // last-file memory first so loadFiles() below doesn't re-open the
-        // now-missing file (→ a 404 iframe); then hide the section — the
-        // previewHiddenObserver wires that to clearing anno state.
         if (annoCurrentFile === name) {
           lsSetStr(LS_LAST_FILE, "");
-          $previewSection.hidden = true;
+          clearPreview();
         }
         loadFiles();
       } else if (r.status === 401) {
         toast("session 已过期,请退出批注模式重新进入", true);
       } else {
-        toast("删除失败 " + r.status, true);
+        return r.json().catch(function () {
+          return {};
+        }).then(function (j) {
+          toast(j.message || ("删除失败 " + r.status), true);
+        });
       }
     }).catch(function () {
       toast("网络错误,稍后重试", true);
@@ -274,74 +298,58 @@
     ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.select();
+    var copied = false;
     try {
-      document.execCommand("copy");
-      toast("已复制 URL");
+      copied = document.execCommand("copy");
     } catch (e) {
-      toast("复制失败", true);
+      copied = false;
     }
     document.body.removeChild(ta);
+    if (!copied) window.prompt("复制失败，请手动复制", text);
+    toast(copied ? "已复制 URL" : "复制失败", !copied);
   }
 
-  // --- wire up ------------------------------------------------------------
-
-  // Click delegation: any row OR any link inside it triggers preview,
-  // unless the click came from a row-action button (copy, etc.) which
-  // stops propagation. Keyboard support: Enter/Space on a focused row
-  // also previews.
-  function rowActivate(target) {
-    var name = target && target.getAttribute
-      && target.getAttribute("data-name");
-    if (name) preview(name);
+  function activateFile(target) {
+    var item = target && target.closest && target.closest(".file-item[data-name]");
+    if (item) preview(item.getAttribute("data-name"));
   }
 
-  $tbody.onclick = function (e) {
-    var link = e.target.closest("a[data-name]");
-    if (link) {
+  $fileList.onclick = function (e) {
+    activateFile(e.target);
+  };
+
+  $fileList.onkeydown = function (e) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    var item = e.target.closest(".file-item[data-name]");
+    if (!item || e.target !== item) return;
+    e.preventDefault();
+    activateFile(item);
+  };
+
+  document.addEventListener("click", function (e) {
+    if (!$previewMenu.hidden && !e.target.closest(".menu-wrap")) setPreviewMenu(false);
+  });
+
+  document.addEventListener("keydown", function (e) {
+    var isEditable = e.target.closest("input,textarea,[contenteditable]");
+    if (e.key === "/" && !isEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
-      rowActivate(link);
+      openSearch();
       return;
     }
-    var tr = e.target.closest("tr[data-name]");
-    if (tr) rowActivate(tr);
-  };
+    if (e.key === "Escape" && !$filesSearch.hidden) {
+      e.preventDefault();
+      closeSearch();
+    }
+  });
 
-  $tbody.onkeydown = function (e) {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    var tr = e.target.closest("tr[data-name]");
-    if (!tr) return;
-    e.preventDefault();
-    rowActivate(tr);
-  };
-
-  // --- version chip -----------------------------------------------------
-  // The header shows "agent-html-drop 管理 v0.2.3" so the user can see
-  // which daemon build they're talking to. The version comes from
-  // /api/health (no auth) — that way it always reflects the actual
-  // running daemon, not whatever the static HTML was last served from.
-  // Silent on failure: missing version is just an empty chip, not a
-  // noisy error (the file list failing is the much louder signal).
-  (function loadVersionTag() {
-    var $tag = document.getElementById("version-tag");
-    if (!$tag) return;
-    fetch("/api/health").then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) {
-        if (j && j.version) $tag.textContent = "v" + j.version;
-      }).catch(function () { /* keep placeholder */ });
-  })();
-
-  // Initial load — list is always public; just call.
-  loadFiles();
-
-  /* === annotation mode (extension) ============================== */
-
-  // --- state ---------------------------------------------------------
   var mode = "read"; // "read" | "anno"
   var annoCurrentFile = null;
   var annoEntries = [];
 
-  // --- UI-pref persistence (layout only; the token is NEVER persisted) ---
+  // Layout preferences only; credentials never reach storage.
   var LS_ANNO_COLLAPSED = "agent-html-drop:annoCollapsed";
+  var LS_FILES_COLLAPSED = "agent-html-drop:filesCollapsed";
   var LS_TOC_HIDDEN = "agent-html-drop:tocHidden";
   var LS_LAST_FILE = "agent-html-drop:lastFile";
   var LS_LAST_SCROLL = "agent-html-drop:lastScroll";
@@ -381,13 +389,160 @@
     try { localStorage.setItem(key, String(Math.floor(val))); } catch (e) {}
   }
 
+  var filesCollapsed = lsBool(LS_FILES_COLLAPSED, false);
+
+  function applyFilesCollapsed() {
+    var collapsed = filesCollapsed && !$previewSection.hidden;
+    document.body.classList.toggle("files-collapsed", collapsed);
+    $filesExpand.hidden = !collapsed;
+  }
+
+  function setFilesCollapsed(collapsed) {
+    filesCollapsed = collapsed;
+    lsSetBool(LS_FILES_COLLAPSED, collapsed);
+    applyFilesCollapsed();
+    (collapsed ? $filesExpand : $filesCollapse).focus();
+  }
+
+  $filesCollapse.onclick = function () { setFilesCollapsed(true); };
+  $filesExpand.onclick = function () { setFilesCollapsed(false); };
+
+  // The canvas is painted inside the document; Chromium forces iframe canvases opaque.
+  var LIGHT_CANVAS = "#ffffff";
+  var DARK_CANVAS = "#1a1d24";
+
+  function parsedAlpha(value) {
+    var c = window.ahdColors && window.ahdColors.parseColor(value);
+    return c ? c[3] : 0;
+  }
+
+  function detectDocScheme(doc) {
+    var value = "";
+    var meta = doc.querySelector('meta[name="color-scheme"]');
+    if (meta) value += " " + (meta.getAttribute("content") || "");
+    try {
+      value += " " + (getComputedStyle(doc.documentElement).colorScheme || "");
+    } catch (e) { /* browser without CSS color-scheme */ }
+    value = value.toLowerCase();
+    if (value.indexOf("dark") >= 0) return "dark";
+    if (value.indexOf("light") >= 0) return "light";
+    return null;
+  }
+
+  // Filter body, not html, so the painted canvas stays unchanged.
+  var PREVIEW_STYLE_ID = "ahd-preview-style";
+
+  var BODY_FILTER = "body{filter:invert(1) hue-rotate(180deg);}";
+  var HTML_FILTER = "html{filter:invert(1) hue-rotate(180deg);}";
+
+  function buildPreviewCss(style, recolorTarget) {
+    var parts = [];
+    if (recolorTarget === "body" && style.backdrop) {
+      parts.push(
+        "html{background:" +
+        (style.backdrop === "dark" ? DARK_CANVAS : LIGHT_CANVAS) + ";}"
+      );
+    }
+    if (style.invert) {
+      parts.push(recolorTarget === "body" ? BODY_FILTER : HTML_FILTER);
+      parts.push("img,video,picture,canvas,iframe,svg image{filter:invert(1) hue-rotate(180deg);}");
+      parts.push("mark[data-anno-id]{filter:invert(1) hue-rotate(180deg);}");
+    }
+    return parts.join("");
+  }
+
+  function setPreviewStyle(doc, style, recolorTarget) {
+    var el = doc.getElementById(PREVIEW_STYLE_ID);
+    var css = buildPreviewCss(style, recolorTarget);
+    if (!css) {
+      if (el) el.parentNode.removeChild(el);
+      return;
+    }
+    if (!el) {
+      el = doc.createElement("style");
+      el.id = PREVIEW_STYLE_ID;
+      (doc.head || doc.documentElement).appendChild(el);
+    }
+    el.textContent = css;
+  }
+
+  function applyPreviewStyle() {
+    if (!window.ahdColors || $previewSection.hidden) return;
+    var doc = $previewFrame.contentDocument;
+    if (!doc || !doc.documentElement) return;
+    var htmlStyle = getComputedStyle(doc.documentElement);
+    var bodyStyle = doc.body ? getComputedStyle(doc.body) : null;
+    var bodyBg = bodyStyle ? bodyStyle.backgroundColor : "";
+    var docBg = parsedAlpha(bodyBg) > 0 ? bodyBg : htmlStyle.backgroundColor;
+    var docColor = (bodyStyle && bodyStyle.color) || htmlStyle.color || "rgb(0, 0, 0)";
+    var bg = window.ahdColors.parseColor(docBg);
+    var style = window.ahdColors.choosePreviewStyle({
+      docBg: docBg,
+      docColor: docColor,
+      docScheme: detectDocScheme(doc),
+      theme: currentTheme(),
+      lightCanvas: LIGHT_CANVAS,
+      darkCanvas: DARK_CANVAS,
+      minContrast: 4.5,
+    });
+    var recolorTarget = !bg || bg[3] < 0.5 ? "body" : "html";
+    setPreviewStyle(doc, style, recolorTarget);
+  }
+
+  var LS_THEME = "agent-html-drop:theme";
+  var $themeToggle = document.getElementById("theme-toggle");
+
+  function currentTheme() {
+    return document.documentElement.getAttribute("data-theme") === "light"
+      ? "light" : "dark";
+  }
+
+  function applyThemeLabel() {
+    var label = currentTheme() === "dark" ? "切换到浅色" : "切换到深色";
+    $themeToggle.textContent = label;
+    $themeToggle.setAttribute("aria-label", label);
+  }
+
+  function setTheme(themeName, persist) {
+    document.documentElement.setAttribute("data-theme", themeName);
+    if (persist) lsSetStr(LS_THEME, themeName);
+    applyThemeLabel();
+    applyPreviewStyle();
+  }
+
+  (function initTheme() {
+    var saved = lsStr(LS_THEME, "");
+    var mode = saved === "light" || saved === "dark"
+      ? saved
+      : (window.matchMedia
+          && window.matchMedia("(prefers-color-scheme: light)").matches
+          ? "light" : "dark");
+    setTheme(mode, false);
+  })();
+
+  $themeToggle.onclick = function () {
+    setTheme(currentTheme() === "dark" ? "light" : "dark", true);
+    setPreviewMenu(false);
+  };
+
+  if (window.matchMedia) {
+    var systemTheme = window.matchMedia("(prefers-color-scheme: light)");
+    var onSystemTheme = function () {
+      if (!lsStr(LS_THEME, "")) {
+        setTheme(systemTheme.matches ? "light" : "dark", false);
+      }
+    };
+    if (systemTheme.addEventListener) {
+      systemTheme.addEventListener("change", onSystemTheme);
+    } else if (systemTheme.addListener) {
+      systemTheme.addListener(onSystemTheme);
+    }
+  }
+
   var annoCollapsed = lsBool(LS_ANNO_COLLAPSED, true);
   var tocHidden = lsBool(LS_TOC_HIDDEN, false);
 
-  // --- DOM refs (anno-specific) --------------------------------------
   var $annoToggle = document.getElementById("anno-toggle");
-  var $annoModeHint = document.getElementById("anno-mode-hint");
-  var $annoExit = document.getElementById("anno-exit");
   var $annoDialog = document.getElementById("anno-token-dialog");
   var $annoForm = document.getElementById("anno-token-form");
   var $annoInput = document.getElementById("anno-token-input");
@@ -401,20 +556,16 @@
   var $annoOpener = document.getElementById("anno-opener");
   var $tocToggle = document.getElementById("toc-toggle");
 
-  // --- helpers -------------------------------------------------------
-
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, function (c) {
-      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
-    });
-  }
 
   function normalize(s) {
     return String(s).replace(/\s+/g, " ").trim();
   }
 
-  // Build a same-origin URL for the same host as the page (so Origin
-  // header matches the iframe's actual host when daemon lives behind nginx).
+  function displayAuthor(author) {
+    return author === "owner" ? "管理员" : author;
+  }
+
+  // Use the page origin so CSRF Origin matches behind a reverse proxy.
   function originFor() {
     return window.location.origin;
   }
@@ -425,58 +576,50 @@
     return h;
   }
 
-  function credentials() {
-    return "include";
-  }
-
   function setMode(newMode) {
     mode = newMode;
-    // Mirror mode on <body> so CSS can show/hide anno-only affordances
-    // (e.g. the per-row delete button, .row-delete) without re-rendering
-    // the file table — loadFiles runs once on load; setMode doesn't redo it.
     document.body.classList.toggle("anno-mode", mode === "anno");
+    $annoToggle.textContent = mode === "anno" ? "退出批注" : "批注";
+    $annoToggle.setAttribute("aria-pressed", mode === "anno" ? "true" : "false");
     hidePreviewPopover();
     if (mode === "anno") {
-      $annoToggle.hidden = true;
-      $annoModeHint.hidden = false;
-      // The side panel is anno mode's editing surface — surface it on entry.
-      // (Still foldable afterwards; the fold persists like read mode's.)
       setAnnoCollapsed(false);
     } else {
-      $annoToggle.hidden = false;
-      $annoModeHint.hidden = true;
       pendingQuote = null;
       hideAddFab();
-      // Leaving anno mode keeps the file + annotations visible (read-only);
-      // re-render so the auth-backed delete buttons drop out.
       renderAnnoList();
       highlightIframe();
     }
     applyAnnoSidebarVisibility();
   }
 
-  // --- annotation panel fold (persisted) -----------------------------
-  // Visibility = user wants it open AND there's something to show:
-  // a file is previewed AND (anno mode, or it actually has annotations).
-  // Read mode with zero annotations stays out of the way.
+  // Show only for a preview with annotations, or while editing.
   function applyAnnoSidebarVisibility() {
     var relevant = !!annoCurrentFile && (mode === "anno" || annoEntries.length > 0);
-    // The fold is user-controlled in BOTH modes — anno mode auto-opens the
-    // panel on entry (see setMode) since it's the editing surface, but the
-    // collapse button is never taken away. While open, the panel PUSHES the
-    // page left (body.anno-sidebar-open, see style.css) instead of overlaying
-    // it, so the right-edge controls (大纲 toggle, iframe scrollbar, header
-    // actions) stay clickable. Comments are also readable via the popover.
+    // Open panel pushes the page left so right-edge controls stay clickable.
     var wantVisible = relevant && !annoCollapsed;
+    var focusWasInside = $annoSidebar.contains(document.activeElement);
     $annoSidebar.classList.toggle("collapsed", !wantVisible);
+    $annoSidebar.setAttribute("aria-hidden", wantVisible ? "false" : "true");
+    if (wantVisible) {
+      $annoSidebar.removeAttribute("inert");
+    } else {
+      $annoSidebar.setAttribute("inert", "");
+    }
     $annoOpener.hidden = !(relevant && !wantVisible);
+    $annoOpener.textContent = mode === "anno"
+      ? "批注" : "批注 " + annoEntries.length;
     document.body.classList.toggle("anno-sidebar-open", wantVisible);
+    if (!wantVisible && focusWasInside) {
+      (relevant ? $annoOpener : $filesCollapse).focus();
+    }
   }
 
   function setAnnoCollapsed(c) {
     annoCollapsed = c;
     lsSetBool(LS_ANNO_COLLAPSED, c);
     applyAnnoSidebarVisibility();
+    if (!c) $annoSidebarRefresh.focus();
   }
 
   function showAnnoError(msg) {
@@ -488,13 +631,10 @@
     $annoError.hidden = true;
   }
 
-  // --- auth flow -----------------------------------------------------
 
-  // --- session probe: skip the token dialog when the HttpOnly cookie is
-  //     still valid. The cookie is HttpOnly so JS can't read it; we ask the
-  //     server via GET /api/auth (204 = logged in, 401 = prompt for token). ---
+  // JS cannot read the HttpOnly cookie; ask the server before prompting.
   function probeSession(onValid, onInvalid) {
-    fetch("/api/auth", { method: "GET", credentials: credentials() })
+    fetch("/api/auth", { method: "GET", credentials: "include" })
       .then(function (r) { (r.status === 204 ? onValid : onInvalid)(); })
       .catch(function () { if (onInvalid) onInvalid(); });
   }
@@ -515,8 +655,12 @@
     $annoInput.focus();
   }
 
-  // Clicking 批注: probe first — if already logged in, skip the token dialog.
   $annoToggle.onclick = function () {
+    setPreviewMenu(false);
+    if (mode === "anno") {
+      setMode("read");
+      return;
+    }
     probeSession(enterAnnoMode, openTokenDialog);
   };
 
@@ -527,21 +671,20 @@
     clearAnnoError();
     var token = $annoInput.value.trim();
     if (!token) {
-      showAnnoError("请输入 token");
+      showAnnoError("请输入管理密码");
       return;
     }
     fetch("/api/auth", {
       method: "POST",
-      credentials: credentials(),
+      credentials: "include",
       headers: { "Authorization": "Bearer " + token },
     }).then(function (r) {
       if (r.status === 204) {
         $annoDialog.close();
         setMode("anno");
-        // If a file is currently previewed, refresh annotations.
         if (annoCurrentFile) refreshAnnoList();
       } else if (r.status === 401) {
-        showAnnoError("token 错误,联系 owner 获取");
+        showAnnoError("管理密码错误，请联系管理员");
       } else {
         showAnnoError("server 错误 " + r.status);
       }
@@ -550,35 +693,46 @@
     });
   };
 
-  $annoExit.onclick = function (e) {
-    e.preventDefault();
-    // No "logout" endpoint; simplest: ask server to forget by sending empty
-    // Authorization on a no-op fetch won't work. Instead, client just
-    // transitions back to read mode; server-side cookie expires naturally.
-    setMode("read");
-  };
-
   $annoSidebarRefresh.onclick = function () { refreshAnnoList(); };
 
   if ($annoCollapse) $annoCollapse.onclick = function () { setAnnoCollapsed(true); };
   if ($annoOpener) $annoOpener.onclick = function () { setAnnoCollapsed(false); };
 
-  // --- annotations: list / render -----------------------------------
+
+  function updateFileAnnoCount(name, count) {
+    var item = $fileList.querySelector('.file-item[data-name="' + cssEscape(name) + '"]');
+    if (!item) return;
+    var badge = item.querySelector(".anno-count");
+    if (!count) {
+      if (badge) badge.parentNode.removeChild(badge);
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "anno-count";
+      item.insertBefore(badge, item.querySelector(".row-delete"));
+    }
+    badge.textContent = count + " 条批注";
+  }
 
   function refreshAnnoList() {
-    if (!annoCurrentFile) return;
-    fetch("/api/files/" + encodeURIComponent(annoCurrentFile) + "/annotations", {
-      credentials: credentials(),
-    }).then(function (r) { return r.json(); })
-      .then(function (data) {
-        annoEntries = (data && data.annotations) || [];
-        renderAnnoList();
-        highlightIframe();
-      })
-      .catch(function () {
-        annoEntries = [];
-        renderAnnoList();
-      });
+    var file = annoCurrentFile;
+    if (!file) return;
+    fetch("/api/files/" + encodeURIComponent(file) + "/annotations", {
+      credentials: "include",
+    }).then(function (r) {
+      if (!r.ok) throw new Error("http_" + r.status);
+      return r.json();
+    }).then(function (data) {
+      if (file !== annoCurrentFile) return;
+      annoEntries = (data && data.annotations) || [];
+      updateFileAnnoCount(file, annoEntries.length);
+      renderAnnoList();
+      highlightIframe();
+    }).catch(function () {
+      if (file !== annoCurrentFile) return;
+      toast("批注加载失败，稍后重试", true);
+    });
   }
 
   function renderAnnoList() {
@@ -602,9 +756,8 @@
       li.appendChild(comment);
       var meta = document.createElement("div");
       meta.className = "meta";
-      meta.textContent = e.author + " · " + new Date(e.ts * 1000).toISOString().slice(0, 16).replace("T", " ");
+      meta.textContent = displayAuthor(e.author) + " · " + new Date(e.ts * 1000).toISOString().slice(0, 16).replace("T", " ");
       li.appendChild(meta);
-      // Delete is auth-backed (anno session cookie); read mode hides it.
       if (mode === "anno") {
         var actions = document.createElement("div");
         actions.className = "actions";
@@ -619,12 +772,6 @@
     });
   }
 
-  function clearAnnoList() {
-    $annoList.innerHTML = "";
-    annoEntries = [];
-    annoCurrentFile = null;
-  }
-
   function deleteAnno(id) {
     if (!annoCurrentFile) return;
     if (!window.confirm("删除这条批注?")) return;
@@ -632,53 +779,24 @@
       "/api/files/" + encodeURIComponent(annoCurrentFile) + "/annotations/" + id,
       {
         method: "DELETE",
-        credentials: credentials(),
+        credentials: "include",
         headers: { "Origin": originFor() },
       }
     ).then(function (r) {
       if (r.status === 200) refreshAnnoList();
       else toast("删除失败 " + r.status, true);
+    }).catch(function () {
+      toast("网络错误，批注未删除", true);
     });
   }
 
-  // --- iframe `<mark>` injection ------------------------------------
-  //
-  // Document-level text map: concatenate all text nodes, find the
-  // (whitespace-normalized) quote in the concatenated text, then map the
-  // match back to (node, offset) ranges and wrap each piece in its own
-  // <mark>. This highlights quotes that SPAN element boundaries (<b>,
-  // paragraphs, …) — the old single-text-node search couldn't.
-  //
-  // Details:
-  // - A synthetic space is inserted in the concatenated text between two
-  //   text nodes whose NEAREST BLOCK ancestor differs (p / div / li / td
-  //   / …) — mirroring how getSelection().toString() puts newlines at
-  //   block boundaries but not at inline ones. (Residual gap: <br> inside
-  //   a single block isn't treated as a boundary.)
-  // - All occurrences of a quote are located in ONE map pass, then
-  //   wrapped RIGHT-TO-LEFT so earlier offsets stay valid (splitText
-  //   truncates the original node in place, so a shared node still works).
-  // - Text already inside a <mark> is NOT excluded: overlapping
-  //   annotations of the same span both highlight (marks nest, valid
-  //   HTML) instead of the later one being falsely flagged ⚠️.
-  // - Each run first unwraps ALL existing marks (and parent.normalize()
-  //   re-merges the split text nodes), so re-highlighting is idempotent:
-  //   no progressive nesting on repeat refreshes, and marks of deleted
-  //   annotations disappear instead of going stale.
+  // Match quotes against a flattened document text map so highlights can
+  // span element boundaries. Wrap right-to-left, unwrap old marks first.
 
   var BLOCK_RE = /^(P|DIV|H1|H2|H3|H4|H5|H6|LI|DT|DD|TD|TH|TR|TABLE|SECTION|ARTICLE|HEADER|FOOTER|BLOCKQUOTE|PRE|UL|OL|DL|FIGURE|FIGCAPTION|FORM|FIELDSET|NAV|ASIDE|MAIN|HR)$/;
 
-  // Style annotation <mark>s inside the preview iframe. The iframe is a
-  // separate document, so the management page's style.css doesn't reach it,
-  // and the md→html theme has no `mark` rule — without this, <mark> falls
-  // back to the browser-default glaring yellow, which wouldn't match the
-  // public page.
-  //
-  // The CSS text comes from /anno-marks.css (cached after first fetch) —
-  // the same file the public-page viewer loads via <link>, so the two
-  // surfaces can't drift on color or hover state. (Earlier the contract
-  // was a "keep in sync" comment between app.js and anno-viewer.js;
-  // now it's the same bytes.)
+  // The iframe cannot inherit page CSS; load the same mark stylesheet as the
+  // public viewer so both surfaces stay in sync.
   var _markStyleText = null;
   function ensureMarkStyle(doc) {
     if (doc.getElementById("ahd-anno-marks")) return;
@@ -730,8 +848,6 @@
     }
   }
 
-  // Wrap every occurrence of entry.quote; returns true if at least one
-  // was found (drives the sidebar ⚠️ flag).
   function highlightQuote(doc, entry) {
     var quote = normalize(entry.quote);
     if (!quote) return false;
@@ -750,9 +866,7 @@
     return matches.length > 0;
   }
 
-  // Concatenate text nodes (document order) into one string, plus a
-  // whitespace-collapsed variant with a per-char index map back into the
-  // raw string.
+  // Flatten text nodes into raw text plus a whitespace-normalized index map.
   function buildTextMap(doc) {
     var walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null, false);
     var nodes = [];
@@ -801,11 +915,7 @@
     return null;
   }
 
-  // Wrap the raw-text range corresponding to normalized [nStart, nEnd).
-  // The quote starts and ends on non-whitespace (it's trimmed), so both
-  // endpoints land on real chars in text nodes (never on a synthetic
-  // separator); everything raw between them — collapsed whitespace runs,
-  // separators, element boundaries — is spanned by the wrap.
+  // Map normalized offsets back to raw text and wrap every intersected node.
   function wrapRange(doc, map, nStart, nEnd, annoId) {
     var rStart = map.normToRaw[nStart];
     var rEnd = map.normToRaw[nEnd - 1] + 1;
@@ -832,14 +942,7 @@
     return String(s).replace(/(["\\])/g, "\\$1");
   }
 
-  /* === annotation popover (read a comment without the covering sidebar) ===
-   *
-   * The sidebar defaults to folded in read mode so it never covers the
-   * document; the popover is the primary read UI. It lives in the PARENT
-   * document (the marks are inside the same-origin sandboxed iframe) and is
-   * positioned over the iframe via iframe-rect + mark-rect — the same
-   * coordinate scheme as the add-annotation FAB (§9.3).
-   */
+  // The popover lives in the parent and is positioned using iframe + mark rects.
   var $annoPopover = document.getElementById("anno-popover");
   var $popQuote = document.getElementById("anno-popover-quote");
   var $popComment = document.getElementById("anno-popover-comment");
@@ -865,7 +968,7 @@
     popoverCurrent = mark;
     $popQuote.textContent = "“" + entry.quote + "”";
     $popComment.textContent = entry.comment;
-    $popMeta.textContent = entry.author + " · "
+    $popMeta.textContent = displayAuthor(entry.author) + " · "
       + new Date(entry.ts * 1000).toISOString().slice(0, 16).replace("T", " ");
     $annoPopover.hidden = false;
     updatePopoverCounter();
@@ -879,9 +982,6 @@
     $annoPopover.style.top = top + "px";
   }
 
-  // Show the popover for a given mark, positioning it next to that
-  // mark's location. Used by the prev/next nav buttons to move through
-  // marks in document order without having to scroll-find them.
   function showPopoverForMark(mark) {
     if (!mark) return;
     var entry = entryById(mark.getAttribute("data-anno-id"));
@@ -915,14 +1015,9 @@
       % popoverOrderedMarks.length;
     var target = popoverOrderedMarks[next];
     if (!target) return;
-    // Scroll the iframe so the target mark is in view, then place the
-    // popover next to it. Without this, next/prev from a distant mark
-    // would jump to its position visually but the popover would still
-    // hover over the old screen location.
+    // Place the popover after scrolling the target mark into view.
     target.scrollIntoView({ block: "center", behavior: "smooth" });
-    // scrollIntoView is animated; wait one frame before measuring the
-    // mark's new viewport position. requestAnimationFrame would be nicer
-    // but the iframe's smooth scroll finishes on its own timeline.
+    // Smooth scrolling finishes on the iframe's timeline; measure later.
     setTimeout(function () { showPopoverForMark(target); }, 250);
   }
 
@@ -939,9 +1034,7 @@
 
   function wireIframeMarks(doc) {
     var marks = doc.querySelectorAll("mark[data-anno-id]");
-    // Snapshot the marks in document order so prev/next navigation
-    // matches where they actually appear in the article (not the API
-    // insert order, which is the same here but a stale assumption).
+    // Snapshot in document order for prev/next navigation.
     popoverOrderedMarks = Array.prototype.slice.call(marks);
     for (var i = 0; i < marks.length; i++) {
       marks[i].addEventListener("click", onIframeMarkClick);
@@ -961,7 +1054,10 @@
       if (!$annoPopover.hidden && !$annoPopover.contains(ev.target)) hidePreviewPopover();
     });
     document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape") hidePreviewPopover();
+      if (ev.key === "Escape") {
+        hidePreviewPopover();
+        setPreviewMenu(false);
+      }
       // Alt+Left / Alt+Right → prev/next annotation without leaving
       // keyboard for users reading long docs.
       if (ev.altKey && ev.key === "ArrowLeft") { ev.preventDefault(); navPopover(-1); }
@@ -969,12 +1065,9 @@
       // Page Up/Down, Home/End, Space → forward to the preview iframe.
       // Without this, keyboard users have to click into the iframe before
       // any of these keys work — the iframe is its own scroll context.
-      // File-table keyboard nav uses Enter/Space/Tab/Arrow keys on rows
-      // (handled separately via $tbody.onkeydown), which won't conflict:
-      // a focused row's Space goes to rowActivate() first; here we only
-      // route to the iframe when no row is focused.
-      if ($previewFrame && !$previewFrame.hidden && $previewFrame.contentWindow
-          && !ev.target.closest("input,textarea,button,tr[data-name]")
+      // A focused file item keeps its own Enter/Space activation.
+      if (!$previewSection.hidden && $previewFrame.contentWindow
+          && !ev.target.closest("input,textarea,button,.file-item[data-name]")
           && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         var keys = { "PageDown": 1, "PageUp": -1, "Space": 1 };
         var dir = keys[ev.key];
@@ -999,17 +1092,7 @@
     window.addEventListener("scroll", hidePreviewPopover, true);
   }
 
-  /* === annotation creation (F22: iframe selection → POST) ==========
-   *
-   * Flow (design.md S37): in anno mode, user selects text inside the
-   * preview iframe → a floating "＋ 批注" button appears next to the
-   * selection → click opens a dialog (quote preview + comment textarea)
-   * → POST /api/files/<name>/annotations → refresh list + re-highlight.
-   *
-   * The fab lives in the PARENT document (§9.3 iframe isolation), so its
-   * position is computed as iframe-viewport-rect + range-rect, both
-   * viewport-relative → position: fixed coordinates line up.
-   */
+  // The FAB lives in the parent; iframe and selection rects are both viewport-relative.
 
   var MAX_QUOTE_LEN = 200; // mirrors storage/annotations.py _MAX_QUOTE_LEN
 
@@ -1020,10 +1103,11 @@
   var $annoAddTruncated = document.getElementById("anno-add-truncated");
   var $annoAddComment = document.getElementById("anno-add-comment");
   var $annoAddCancel = document.getElementById("anno-add-cancel");
+  var $annoAddSubmit = document.getElementById("anno-add-submit");
   var $annoAddError = document.getElementById("anno-add-error");
+  var annoSubmitting = false;
 
-  // Quote captured at selectionchange time — clicking the fab may collapse
-  // the iframe selection, so we never re-read it at dialog-open time.
+  // The selection may collapse when the FAB is clicked; capture it first.
   var pendingQuote = null;
   var pendingTruncated = false;
 
@@ -1039,9 +1123,21 @@
 
   function showAddFab(rangeRect) {
     var fr = $previewFrame.getBoundingClientRect();
-    $annoAddFab.style.left = (fr.left + rangeRect.left) + "px";
-    $annoAddFab.style.top = (fr.top + rangeRect.bottom + 6) + "px";
     $annoAddFab.hidden = false;
+    var width = $annoAddFab.offsetWidth;
+    var height = $annoAddFab.offsetHeight;
+    var left = fr.left + rangeRect.left;
+    var top = fr.top + rangeRect.bottom + 6;
+    if (left + width > window.innerWidth - 8) {
+      left = window.innerWidth - width - 8;
+    }
+    if (left < 8) left = 8;
+    if (top + height > window.innerHeight - 8) {
+      top = fr.top + rangeRect.top - height - 6;
+    }
+    if (top < 8) top = 8;
+    $annoAddFab.style.left = left + "px";
+    $annoAddFab.style.top = top + "px";
   }
 
   function onIframeSelectionChange() {
@@ -1062,14 +1158,12 @@
     showAddFab(sel.getRangeAt(0).getBoundingClientRect());
   }
 
-  // Re-attach on every iframe load: the document (and its listeners) is
-  // discarded on navigation.
+  // Iframe navigation discards its listeners; re-attach on every load.
   function attachSelectionListener() {
     var doc = $previewFrame.contentDocument;
     if (!doc) return;
     doc.addEventListener("selectionchange", onIframeSelectionChange);
-    // Scroll invalidates the fab's fixed position; simplest correct
-    // behavior is to hide it (selection stays, re-select to re-show).
+    // A fixed-position FAB cannot follow iframe scroll.
     doc.addEventListener("scroll", hideAddFab, true);
     // A click that isn't on a mark (marks stopPropagation) dismisses the popover.
     doc.addEventListener("click", hidePreviewPopover);
@@ -1080,8 +1174,7 @@
     if (sel) sel.removeAllRanges();
   }
 
-  // mousedown + preventDefault: keep the iframe selection from collapsing
-  // before the dialog opens (quote is already captured, this is for UX).
+  // Keep the iframe selection visible until the dialog opens.
   $annoAddFab.addEventListener("mousedown", function (e) {
     e.preventDefault();
   });
@@ -1110,14 +1203,27 @@
     $annoAddError.hidden = true;
   }
 
+  function setAnnoSubmitting(submitting) {
+    annoSubmitting = submitting;
+    $annoAddSubmit.disabled = submitting;
+    $annoAddCancel.disabled = submitting;
+    $annoAddSubmit.textContent = submitting ? "提交中…" : "提交";
+  }
+
   $annoAddCancel.onclick = function () {
+    if (annoSubmitting) return;
     $annoAddDialog.close();
     clearIframeSelection();
     pendingQuote = null;
   };
 
+  $annoAddDialog.addEventListener("cancel", function (e) {
+    if (annoSubmitting) e.preventDefault();
+  });
+
   $annoAddForm.onsubmit = function (e) {
     e.preventDefault();
+    if (annoSubmitting) return;
     clearAddError();
     var comment = $annoAddComment.value.trim();
     if (!comment) {
@@ -1128,9 +1234,10 @@
       showAddError("选区已失效,请重新选择文本");
       return;
     }
+    setAnnoSubmitting(true);
     fetch("/api/files/" + encodeURIComponent(annoCurrentFile) + "/annotations", {
       method: "POST",
-      credentials: credentials(),
+      credentials: "include",
       headers: csrfHeaders(),
       body: JSON.stringify({ quote: pendingQuote, comment: comment }),
     }).then(function (r) {
@@ -1149,102 +1256,62 @@
       }
     }).catch(function () {
       showAddError("网络错误,稍后重试");
+    }).then(function () {
+      setAnnoSubmitting(false);
     });
   };
 
-  // --- hook into existing preview() (defined earlier in app.js) ---
-  //
-  // Rather than monkey-patch `preview`, listen for iframe load events. When
-  // the preview section becomes visible and the iframe fires load, we capture
-  // the current file from the preview name label and refresh annotations.
-
-  // Mark current file from previewName label (which V1's preview() fills with
-  // "(" + name + ")"). Cheaper than re-parsing iframe.src.
   $previewFrame.addEventListener("load", function () {
-    var m = $previewName.textContent.match(/^\((.+)\)$/);
-    if (m) annoCurrentFile = m[1];
-    // New document → old selection listeners are gone; re-attach and
-    // drop any stale fab from the previous page.
+    var loadedName = decodeURIComponent(
+      $previewFrame.contentWindow.location.pathname.split("/").pop()
+    );
+    if (loadedName !== annoCurrentFile) return;
+
     pendingQuote = null;
     hideAddFab();
     hidePreviewPopover();
     attachSelectionListener();
-    applyTocToggle();        // re-apply TOC fold to the freshly loaded DOM
-    refreshAnnoList();       // both modes: read-only in read mode, full in anno
-    // Restore scroll position if this file was the one we last opened
-    // (preview() pre-zeroes LS_LAST_SCROLL on switch, so the only time
-    // it's nonzero is when reload re-opens the same file).
-    var last = lsStr(LS_LAST_FILE, "");
+    applyTocToggle();
+    applyPreviewStyle();
+    refreshAnnoList();
+
     var targetY = lsNumber(LS_LAST_SCROLL, 0);
-    if (last && m && last === m[1] && targetY > 0) {
-      var w = $previewFrame.contentWindow;
-      var d = $previewFrame.contentDocument;
-      if (w && d) {
-        // Clamp to the new doc's scroll range (file might be shorter
-        // than when we last read it — e.g. regenerated).
-        var max = Math.max(0,
-          (d.documentElement.scrollHeight || 0) - (w.innerHeight || 0));
-        w.scrollTo(0, Math.min(targetY, max));
-      }
+    var win = $previewFrame.contentWindow;
+    var doc = $previewFrame.contentDocument;
+    if (targetY > 0 && win && doc) {
+      var maxY = Math.max(0,
+        (doc.documentElement.scrollHeight || 0) - (win.innerHeight || 0));
+      win.scrollTo(0, Math.min(targetY, maxY));
     }
-    // Throttled save: capture scroll position for restore-on-reload,
-    // but only every 500ms so we're not writing to localStorage on
-    // every wheel tick.
-    var scrollSaveT = null;
-    $previewFrame.contentWindow.addEventListener("scroll", function () {
-      if (scrollSaveT) return;
-      scrollSaveT = setTimeout(function () {
-        scrollSaveT = null;
-        var d = $previewFrame.contentDocument;
-        if (d) lsSetNumber(LS_LAST_SCROLL, d.defaultView.scrollY || 0);
+
+    var scrollSaveTimer = null;
+    win.addEventListener("scroll", function () {
+      if (scrollSaveTimer) return;
+      scrollSaveTimer = setTimeout(function () {
+        scrollSaveTimer = null;
+        lsSetNumber(LS_LAST_SCROLL, win.scrollY || 0);
       }, 500);
     });
   });
 
-  // When preview is hidden, clear current file.
-  var previewHiddenObserver = new MutationObserver(function () {
-    if ($previewSection.hidden) {
-      annoCurrentFile = null;
-      clearAnnoList();
-      pendingQuote = null;
-      hideAddFab();
-      hidePreviewPopover();
-      applyAnnoSidebarVisibility();
-    }
-  });
-  previewHiddenObserver.observe($previewSection, { attributes: true, attributeFilter: ["hidden"] });
-
-  // --- iframe TOC (大纲) fold: parent-driven -------------------------
-  // sandbox="allow-same-origin" grants no script execution, so the md→html
-  // theme's own JS doesn't run inside the preview. The parent toggles
-  // <aside class="sidebar"> directly; .layout is flex, so hiding the sidebar
-  // lets <main class="content"> take the full width.
+  // The iframe runs no scripts; the parent hides its outline sidebar.
   function applyTocToggle() {
-    if (!$tocToggle) return;
     var doc = $previewFrame.contentDocument;
-    var sb = doc && doc.querySelector("aside.sidebar");
-    if (!sb) {
-      // File has no TOC (e.g. generated with --no-toc) — nothing to fold.
-      $tocToggle.disabled = true;
-      $tocToggle.setAttribute("aria-pressed", "false");
-      return;
-    }
-    $tocToggle.disabled = false;
-    $tocToggle.setAttribute("aria-pressed", tocHidden ? "true" : "false");
-    sb.style.display = tocHidden ? "none" : "";
-  }
-  if ($tocToggle) {
-    $tocToggle.onclick = function () {
-      tocHidden = !tocHidden;
-      lsSetBool(LS_TOC_HIDDEN, tocHidden);
-      applyTocToggle();
-    };
+    var sidebar = doc && doc.querySelector("aside.sidebar");
+    $tocToggle.hidden = !sidebar;
+    if (!sidebar) return;
+    $tocToggle.setAttribute("aria-pressed", tocHidden ? "false" : "true");
+    $tocToggle.title = tocHidden ? "显示大纲" : "隐藏大纲";
+    sidebar.style.display = tocHidden ? "none" : "";
   }
 
-  // First paint: sync the opener tab with any persisted fold.
+  $tocToggle.onclick = function () {
+    tocHidden = !tocHidden;
+    lsSetBool(LS_TOC_HIDDEN, tocHidden);
+    applyTocToggle();
+  };
+
   applyAnnoSidebarVisibility();
-
-  // After a refresh, auto-resume annotation mode if the session cookie is
-  // still valid — no re-entry of the token.
+  loadFiles();
   probeSession(enterAnnoMode, null);
 })();

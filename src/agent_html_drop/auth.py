@@ -4,8 +4,8 @@ Pure logic — no I/O, no daemon state. The HTTP layer extracts the
 ``Authorization`` header and hands the raw value to ``check_bearer``.
 
 Why a function instead of a method on a config object: keeps auth
-testable in isolation, and lets ``mcp_handler`` / ``api`` / future
-internal callers all share one verifier.
+testable in isolation, and lets ``api`` / future internal callers
+share one verifier.
 
 Constant-time comparison (via ``hmac.compare_digest``) blocks trivial
 timing-based token guessing.

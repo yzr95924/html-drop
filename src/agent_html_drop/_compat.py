@@ -1,14 +1,13 @@
 """TOML parsing/dumping for agent-html-drop.
 
-The dumper is hand-written because neither `tomllib` (3.11+) nor
-`tomli` (<3.11) has a write API. The loader prefers stdlib ``tomllib``
-and falls back to ``tomli``.
+The dumper is hand-written because stdlib ``tomllib`` has no write API.
 """
 import io
-from typing import Any, Dict
+from tomllib import loads as toml_loads
+from typing import Any, Dict, TextIO
 
+__all__ = ("toml_dump", "toml_loads")
 
-# TOML basic string escapes: backslash, double-quote, control chars.
 _BASIC_ESCAPES = {
     "\\": "\\\\",
     '"': '\\"',
@@ -74,27 +73,11 @@ def _dump_section(buf, data: Dict[str, Any], prefix: str) -> None:
 
     for k, v in tables.items():
         table_name = "{}{}".format(prefix, k)
-        if prefix:
-            table_name = "{}.{}".format(prefix.rstrip("."), k)
         buf.write("\n[{}]\n".format(table_name))
         _dump_section(buf, v, prefix=table_name + ".")
 
 
-def _toml_dumps(data: Dict[str, Any]) -> str:
+def toml_dump(data: Dict[str, Any], fp: TextIO) -> None:
     buf = io.StringIO()
     _dump_section(buf, data, prefix="")
-    return buf.getvalue()
-
-
-def _toml_dump(data: Dict[str, Any], fp) -> None:
-    fp.write(_toml_dumps(data))
-
-
-# Loader: prefer stdlib tomllib (3.11+), fall back to tomli.
-try:
-    from tomllib import loads as toml_loads
-except ImportError:  # Python <3.11
-    from tomli import loads as toml_loads  # type: ignore[no-redef]
-
-
-toml_dump = _toml_dump
+    fp.write(buf.getvalue())

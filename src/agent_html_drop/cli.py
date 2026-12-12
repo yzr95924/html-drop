@@ -13,8 +13,8 @@ Nine subcommands (design §7.3 / §12):
   status         one-line report: config exists / token set / docroot exists
 
 The CLI is a thin orchestrator — every subcommand defers to a focused
-module (paths / config / storage / auth / mcp / api / ui / nginx_config
-/ server).
+module (paths / config / storage / auth / api / ui / nginx_config /
+server).
 """
 import argparse
 import os
@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Optional
 
 from agent_html_drop import api as api_mod
-from agent_html_drop import mcp_handler
 from agent_html_drop import nginx_config as nginx_mod
 from agent_html_drop import paths
 from agent_html_drop import server as srv
@@ -34,8 +33,9 @@ from agent_html_drop.config import (
     Config,
     ConfigError,
     InvalidConfig,
-    MissingConfigFile,
+    PASSWORD_ENV,
     load_config,
+    password_from_env,
     save_config,
     validate_for_serve,
 )
@@ -85,9 +85,16 @@ def cmd_serve(args) -> int:
     config_path = Path(args.config) if args.config else paths.config_file()
     try:
         cfg = load_config(config_path)
-    except MissingConfigFile as exc:
+    except ConfigError as exc:
         print("Error: {}".format(exc), file=sys.stderr)
         return 2
+    try:
+        password = password_from_env()
+    except InvalidConfig as exc:
+        print("Error: invalid password: {}".format(exc), file=sys.stderr)
+        return 2
+    if password is not None:
+        cfg.token = password
     try:
         validate_for_serve(cfg)
     except InvalidConfig as exc:
@@ -129,11 +136,17 @@ def cmd_serve(args) -> int:
 
     # Wire config into runtime.
     srv.Handler.max_body_size = cfg.max_file_size
-    mcp_handler.register_route(cfg)
     api_mod.register_routes(cfg)
     ui_mod.register_routes()
 
-    server = srv.make_server(cfg.host, cfg.port)
+    try:
+        server = srv.make_server(cfg.host, cfg.port)
+    except OSError as exc:
+        print(
+            "Error: cannot bind {}:{}: {}".format(cfg.host, cfg.port, exc),
+            file=sys.stderr,
+        )
+        return 2
     print(
         "agent-html-drop v{}: serving on http://{}:{} (docroot={})".format(
             VERSION, cfg.host, cfg.port, cfg.docroot
@@ -155,6 +168,14 @@ def cmd_serve(args) -> int:
 
 
 def cmd_token_show(_args) -> int:
+    try:
+        password = password_from_env()
+    except InvalidConfig as exc:
+        print("Error: invalid password: {}".format(exc), file=sys.stderr)
+        return 1
+    if password is not None:
+        print(password)
+        return 0
     config_path = paths.config_file()
     try:
         cfg = load_config(config_path)
@@ -169,6 +190,18 @@ def cmd_token_show(_args) -> int:
 
 
 def cmd_token_rotate(_args) -> int:
+    try:
+        password = password_from_env()
+    except InvalidConfig as exc:
+        print("Error: invalid password: {}".format(exc), file=sys.stderr)
+        return 1
+    if password is not None:
+        print(
+            "Token is managed by {}; change it there and restart the daemon."
+            .format(PASSWORD_ENV),
+            file=sys.stderr,
+        )
+        return 1
     config_path = paths.config_file()
     try:
         cfg = load_config(config_path)
@@ -199,6 +232,12 @@ def cmd_config_show(_args) -> int:
     buf = _io.StringIO()
     toml_dump(out, buf)
     print(buf.getvalue())
+    if os.environ.get(PASSWORD_ENV) is not None:
+        print(
+            "Note: auth is overridden by {}; the token above is not used."
+            .format(PASSWORD_ENV),
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -232,6 +271,7 @@ def cmd_nginx_config(args) -> int:
         print(nginx_mod.render(
             port=cfg.port,
             public_base_url=cfg.public_base_url,
+            max_file_size=cfg.max_file_size,
         ))
         return 0
     # --write: empty string from `const` means default path.
@@ -240,19 +280,30 @@ def cmd_nginx_config(args) -> int:
         out_path,
         port=cfg.port,
         public_base_url=cfg.public_base_url,
+        max_file_size=cfg.max_file_size,
     )
     print("Wrote {}".format(out_path), file=sys.stderr)
     return 0
 
 
 def cmd_status(_args) -> int:
+    try:
+        password = password_from_env()
+    except InvalidConfig as exc:
+        print("Error: invalid password: {}".format(exc), file=sys.stderr)
+        return 2
     config_path = paths.config_file()
     print("config path : {}".format(config_path))
+    if password is not None:
+        print("  auth source: {}".format(PASSWORD_ENV))
+        print("  has token : yes")
     if config_path.exists():
         print("  exists    : yes")
         try:
             cfg = load_config(config_path)
-            print("  has token : {}".format("yes" if cfg.token else "no"))
+            if password is None:
+                print("  auth source: config.toml")
+                print("  has token : {}".format("yes" if cfg.token else "no"))
             print("  docroot   : {}".format(cfg.docroot))
             docroot_p = Path(cfg.docroot)
             if docroot_p.exists():
@@ -276,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agent-html-drop",
         description=(
-            "HTTP MCP server + HTML management page for serving "
+            "HTTP daemon + HTML management page for serving "
             "self-contained HTML on nginx."
         ),
     )

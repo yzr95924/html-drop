@@ -60,6 +60,9 @@ def _isolate_agent_html_drop_state(tmp_path: Path, monkeypatch, request):
     monkeypatch.setattr(ahd_paths, "config_dir", lambda: cfg_dir)
     monkeypatch.setattr(ahd_paths, "config_file", lambda: cfg_p)
     monkeypatch.setattr(ahd_paths, "nginx_example_file", lambda: nginx_p)
+    # A deployment password in the caller's environment must not silently
+    # override the credentials built by each test.
+    monkeypatch.delenv("AGENT_HTML_DROP_PASSWORD", raising=False)
 
     paths_dict = {
         "agent_html_drop_config_dir": cfg_dir,

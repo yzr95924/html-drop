@@ -2,7 +2,7 @@
 
 Stateless module — callers pass ``docroot`` / ``max_file_size`` per
 call. Keeps storage testable without a daemon, and keeps the dependency
-direction one-way (mcp/api depend on storage, never the other way).
+direction one-way (api depends on storage, never the other way).
 
 Filenames are validated against
 ``^[A-Za-z0-9._-]+\\.html$`` (case-insensitive ``.html`` suffix) — see
@@ -46,8 +46,8 @@ class TooLarge(StorageError):
 
 class Sha256Mismatch(StorageError):
     """A SHA-256 comparison failed — either the PUT stream's body vs its
-    Content-SHA256 header, or the on-disk file vs the hash the MCP
-    ``upload_html`` caller declared. Maps to ``error: sha256_mismatch``."""
+    Content-SHA256 header, or the on-disk file vs the hash the client
+    declared. Maps to ``error: sha256_mismatch``."""
 
 
 class DocrootUnwritable(StorageError):
@@ -67,11 +67,8 @@ class FileInfo:
 
 
 # Storage exception class → (HTTP status, wire error code). Single source
-# of truth for how storage exceptions surface on both /api (HTTP) and
-# /mcp (JSON-RPC tool envelope).  ``api._storage_error`` reads it via
-# the type table; ``mcp_handler`` reads ``http_status()`` to pick the
-# wire code and reuses the same string for the envelope's ``error``
-# field so the two surfaces never drift.
+# of truth for how storage exceptions surface on /api:
+# ``api._storage_error`` reads it via ``http_status()``.
 _STORAGE_HTTP: Dict[type, Tuple[int, str]] = {
     InvalidName: (400, "invalid_name"),
     Conflict: (409, "conflict"),
@@ -405,7 +402,7 @@ def sha256_file(path: Path, *, max_size: Optional[int] = None) -> str:
 
     ``max_size`` (optional) aborts with ``TooLarge`` once bytes-read
     exceeds it — guards against a corrupt oversized file pinning the
-    worker during MCP verification.
+    worker during verification.
     """
     h = hashlib.sha256()
     bytes_read = 0

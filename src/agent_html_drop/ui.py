@@ -14,6 +14,7 @@ Routes:
   - ``GET /app.js``         → ``ui/app.js``
   - ``GET /anno-viewer.js`` → ``ui/anno-viewer.js`` (public-page annotation viewer)
   - ``GET /anno-marks.css`` → ``ui/anno-marks.css`` (shared <mark> highlight)
+  - ``GET /preview-backdrop.js`` → ``ui/preview-backdrop.js`` (preview canvas decision)
 """
 import os
 
@@ -27,6 +28,7 @@ _FILES = {
     "/": "index.html",
     "/style.css": "style.css",
     "/app.js": "app.js",
+    "/preview-backdrop.js": "preview-backdrop.js",
     "/anno-viewer.js": "anno-viewer.js",
     "/anno-marks.css": "anno-marks.css",
 }
@@ -39,6 +41,7 @@ _CONTENT_TYPE_FOR = {
     "index.html": _TEXT_HTML,
     "style.css": _TEXT_CSS,
     "app.js": _TEXT_JS,
+    "preview-backdrop.js": _TEXT_JS,
     "anno-viewer.js": _TEXT_JS,
     "anno-marks.css": _TEXT_CSS,
 }

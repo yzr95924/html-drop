@@ -3,8 +3,8 @@
 Covers:
   - S36 (browser enters anno mode via /api/auth)
   - S37 (browser posts annotation, gets 201)
-  - S39 (agent calls list_annotations and sees the entry)
-  - S40 (agent calls delete_annotation and the entry is gone)
+  - S39 (agent lists annotations over REST and sees the entry)
+  - S40 (agent deletes over Bearer and the entry is gone)
 """
 import json
 import threading
@@ -13,7 +13,6 @@ import pytest
 
 from agent_html_drop.api import register_routes
 from agent_html_drop.config import Config
-from agent_html_drop.mcp_handler import register_route as register_mcp
 from agent_html_drop.server import make_server, routes
 
 
@@ -33,13 +32,7 @@ def live_server(tmp_path):
         max_file_size=50 * 1024 * 1024, token="smoke-token",
         extra_top={}, extra_auth={},
     )
-    from agent_html_drop import config as cfg_mod
-    import agent_html_drop.auth_anno
-    # Patch load_config for auth_anno._get_secret.
-    original_load_config = cfg_mod.load_config
-    cfg_mod.load_config = lambda *_args, **_kwargs: cfg  # type: ignore
     register_routes(cfg)
-    register_mcp(cfg)
     srv = make_server("127.0.0.1", 0, quiet=True)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -48,7 +41,6 @@ def live_server(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
-        cfg_mod.load_config = original_load_config
         routes.clear()
 
 
@@ -89,32 +81,19 @@ def test_full_annotation_roundtrip(live_server):
               })
     assert r.status == 201
     anno = json.loads(r.read())
-    assert anno["author"].startswith("tk_")
+    assert anno["author"] == "owner"
 
-    # 3. Agent lists annotations via MCP.
-    r = _http("POST", host, port, "/mcp",
-              body=json.dumps({
-                  "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                  "params": {"name": "list_annotations",
-                             "arguments": {"name": "design.html"}},
-              }).encode("utf-8"),
-              headers={"Authorization": "Bearer " + cfg.token,
-                       "Content-Type": "application/json"})
-    payload = json.loads(json.loads(r.read())["result"]["content"][0]["text"])
+    # 3. Agent lists annotations via the public REST endpoint.
+    r = _http("GET", host, port, "/api/files/design.html/annotations")
+    payload = json.loads(r.read())
     assert len(payload["annotations"]) == 1
     assert payload["annotations"][0]["quote"] == "sudo mkdir"
 
-    # 4. Agent deletes via MCP.
-    r = _http("POST", host, port, "/mcp",
-              body=json.dumps({
-                  "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                  "params": {"name": "delete_annotation",
-                             "arguments": {"name": "design.html", "id": anno["id"]}},
-              }).encode("utf-8"),
-              headers={"Authorization": "Bearer " + cfg.token,
-                       "Content-Type": "application/json"})
-    payload = json.loads(json.loads(r.read())["result"]["content"][0]["text"])
-    assert payload["deleted"] is True
+    # 4. Agent deletes via Bearer (privileged — no author/cookie needed).
+    r = _http("DELETE", host, port,
+              "/api/files/design.html/annotations/" + anno["id"],
+              headers={"Authorization": "Bearer " + cfg.token})
+    assert json.loads(r.read())["deleted"] is True
 
     # 5. Confirm gone.
     r = _http("GET", host, port, "/api/files/design.html/annotations")

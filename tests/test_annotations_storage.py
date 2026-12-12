@@ -1,15 +1,20 @@
-"""Tests for agent_html_drop.storage.annotations — ULID, author hash, quote normalize."""
-from agent_html_drop.storage.annotations import load, ulid_new, author_of_token, normalize_quote
-
-
-# CRUD tests
+"""Tests for annotation sidecar storage."""
 import json
 from pathlib import Path
 
 import pytest
 
 from agent_html_drop.storage.annotations import (
-    add, delete, delete_all_for, list_for, count, get, load,
+    ANNO_AUTHOR,
+    AnnotationStorageError,
+    add,
+    count,
+    delete,
+    delete_all_for,
+    list_for,
+    load,
+    normalize_quote,
+    ulid_new,
 )
 
 
@@ -20,157 +25,146 @@ def docroot(tmp_path):
     return p
 
 
-def test_add_writes_meta_file(docroot):
-    entry = add(docroot, "design.html", "sudo mkdir", "改成用户级", "tok-abc")
+def test_add_appends_with_stable_metadata(docroot):
+    # goal: annotations append atomically with one stable owner identity
+    # case: two adds to the same document
+    # checks: file mode, ids, quote/comment, author and ordering
+    first = add(docroot, "design.html", "first", "c1")
+    second = add(docroot, "design.html", "second", "c2")
     meta = docroot / "design.html.meta"
-    assert meta.exists()
     assert meta.stat().st_mode & 0o777 == 0o644
-    assert entry["quote"] == "sudo mkdir"
-    assert entry["comment"] == "改成用户级"
-    assert entry["author"] == author_of_token("tok-abc")
-    assert "id" in entry and len(entry["id"]) == 26
-    assert "ts" in entry
+    assert len(first["id"]) == len(second["id"]) == 26
+    assert first["author"] == second["author"] == ANNO_AUTHOR
+    assert [e["quote"] for e in list_for(docroot, "design.html")] == [
+        "first",
+        "second",
+    ]
+    assert not (docroot / "design.html.meta.tmp").exists()
 
 
-def test_add_appends_to_existing(docroot):
-    add(docroot, "design.html", "first", "c1", "t1")
-    add(docroot, "design.html", "second", "c2", "t2")
-    entries = list_for(docroot, "design.html")
-    assert len(entries) == 2
-    assert [e["quote"] for e in entries] == ["first", "second"]
-
-
-def test_add_truncates_oversize_quote(docroot):
-    long_q = "x" * 500
-    entry = add(docroot, "design.html", long_q, "c", "t")
-    assert len(entry["quote"]) == 200  # truncated
-
-
-def test_add_rejects_oversize_comment(docroot):
+def test_add_validates_limits_and_preserves_corrupt_sidecars(docroot):
+    # goal: invalid input fails before replacing existing data
+    # case: long quote/comment and a malformed sidecar
+    # checks: quote truncation, comment rejection and unchanged corruption
+    entry = add(docroot, "design.html", "x" * 500, "c")
+    assert len(entry["quote"]) == 200
     with pytest.raises(ValueError):
-        add(docroot, "design.html", "q", "x" * 2001, "t")
+        add(docroot, "design.html", "q", "x" * 2001)
+
+    meta = docroot / "broken.html.meta"
+    meta.write_text("{broken", encoding="utf-8")
+    with pytest.raises(AnnotationStorageError):
+        add(docroot, "broken.html", "q", "c")
+    assert meta.read_text(encoding="utf-8") == "{broken"
 
 
-def test_list_for_empty_returns_empty_list(docroot):
+def test_list_and_count_empty_and_nonzero(docroot):
+    # goal: absent sidecars look empty without creating files
+    # case: missing then populated document
+    # checks: zero/empty, then count matches list
     assert list_for(docroot, "missing.html") == []
-
-
-def test_count_matches_list_len(docroot):
-    add(docroot, "design.html", "a", "x", "t")
-    add(docroot, "design.html", "b", "y", "t")
-    assert count(docroot, "design.html") == 2
-
-
-def test_count_missing_file_is_zero(docroot):
     assert count(docroot, "missing.html") == 0
+    add(docroot, "design.html", "a", "x")
+    add(docroot, "design.html", "b", "y")
+    assert count(docroot, "design.html") == 2
+    assert len(list_for(docroot, "design.html")) == 2
 
 
-def test_delete_by_author_succeeds(docroot):
-    entry = add(docroot, "design.html", "q", "c", "tok-1")
-    assert delete(docroot, "design.html", entry["id"], "tok-1") is True
+def test_delete_handles_existing_and_missing_ids(docroot):
+    # goal: delete distinguishes a removed entry from missing state
+    # case: existing id, unknown id, then a missing sidecar
+    # checks: True/False and entry removal
+    entry = add(docroot, "design.html", "q", "c")
+    assert delete(docroot, "design.html", entry["id"]) is True
     assert count(docroot, "design.html") == 0
+    assert delete(docroot, "design.html", "NONEXISTENT") is False
+    assert delete(docroot, "missing.html", "any") is False
 
 
-def test_delete_by_other_token_returns_false(docroot):
-    entry = add(docroot, "design.html", "q", "c", "tok-1")
-    assert delete(docroot, "design.html", entry["id"], "tok-2") is False
-    assert count(docroot, "design.html") == 1  # unchanged
-
-
-def test_delete_missing_id_returns_false(docroot):
-    add(docroot, "design.html", "q", "c", "t")
-    assert delete(docroot, "design.html", "NONEXISTENT", "t") is False
-
-
-def test_delete_when_no_meta_returns_false(docroot):
-    assert delete(docroot, "missing.html", "any", "t") is False
-
-
-# --- delete_all_for: drop a file's whole .meta (used when deleting HTML) ---
-
-def test_delete_all_for_removes_meta(docroot):
-    add(docroot, "design.html", "q", "c", "t")
-    add(docroot, "design.html", "q2", "c2", "t")
-    assert (docroot / "design.html.meta").exists()
-    assert delete_all_for(docroot, "design.html") is True
-    assert not (docroot / "design.html.meta").exists()
-    # All annotations gone, not just one.
-    assert count(docroot, "design.html") == 0
-
-
-def test_delete_all_for_missing_returns_false(docroot):
-    # No meta file → False, idempotent (mirrors storage.delete's "missing is
-    # not an error" contract so callers can 404-or-ignore uniformly).
-    assert delete_all_for(docroot, "never.html") is False
-
-
-def test_delete_all_for_leaves_html_untouched(docroot):
-    # Only the .meta sidecar is removed. Deleting the HTML itself is
-    # storage.delete's job — keeping them separate preserves the one-way
-    # dependency (storage does not import annotations).
+def test_delete_all_removes_only_the_sidecar(docroot):
+    # goal: document deletion cascades annotations without touching HTML
+    # case: populated sidecar then absent target
+    # checks: sidecar gone, HTML intact, repeated delete False
     (docroot / "design.html").write_text("<h1>x</h1>")
-    add(docroot, "design.html", "q", "c", "t")
+    add(docroot, "design.html", "q", "c")
     assert delete_all_for(docroot, "design.html") is True
     assert (docroot / "design.html").exists()
     assert not (docroot / "design.html.meta").exists()
+    assert delete_all_for(docroot, "design.html") is False
 
 
-def test_get_returns_entry(docroot):
-    entry = add(docroot, "design.html", "q", "c", "t")
-    got = get(docroot, "design.html", entry["id"])
-    assert got["quote"] == "q"
+def test_delete_all_surfaces_unlink_failure(docroot, monkeypatch):
+    # goal: a failed cleanup is reported, not treated as success
+    # case: unlink raises after a sidecar exists
+    # checks: AnnotationStorageError with the OS reason
+    add(docroot, "design.html", "q", "c")
+
+    def boom(self):
+        raise OSError("simulated unlink failure")
+
+    monkeypatch.setattr(Path, "unlink", boom)
+    with pytest.raises(AnnotationStorageError, match="simulated unlink failure"):
+        delete_all_for(docroot, "design.html")
 
 
-def test_get_missing_returns_none(docroot):
-    assert get(docroot, "design.html", "anything") is None
+def test_save_failure_keeps_previous_sidecar_and_cleans_tmp(docroot, monkeypatch):
+    # goal: failed writes never lose the last readable sidecar
+    # case: os.replace fails during an add
+    # checks: previous bytes survive and tmp is removed
+    add(docroot, "design.html", "q", "first")
+    before = (docroot / "design.html.meta").read_bytes()
 
+    def fail_replace(src, dst):
+        raise OSError("simulated disk full")
 
-def test_save_atomic_no_leftover_tmp(docroot):
-    add(docroot, "design.html", "q", "c", "t")
+    monkeypatch.setattr("os.replace", fail_replace)
+    with pytest.raises(AnnotationStorageError, match="simulated disk full"):
+        add(docroot, "design.html", "q", "second")
+    assert (docroot / "design.html.meta").read_bytes() == before
     assert not (docroot / "design.html.meta.tmp").exists()
-def test_load_non_utf8_meta_returns_empty_doc(tmp_path):
-    (tmp_path / "example.meta").write_bytes(b"\xff\xfe\x80")
-
-    assert load(tmp_path, "example") == {"version": 1, "annotations": []}
 
 
-def test_ulid_new_is_26_chars():
-    assert len(ulid_new()) == 26
+def test_load_rejects_corrupt_sidecars(docroot):
+    # goal: corruption is visible instead of masquerading as no annotations
+    # case: invalid UTF-8, malformed JSON, wrong root and wrong list type
+    # checks: every malformed payload raises AnnotationStorageError
+    for payload in (
+        b"\xff\xfe\x80",
+        b"{broken",
+        b"[]",
+        b'{"version":1,"annotations":"not-a-list"}',
+    ):
+        (docroot / "example.meta").write_bytes(payload)
+        with pytest.raises(AnnotationStorageError):
+            load(docroot, "example")
 
 
-def test_ulid_new_is_uppercase_alphanumeric():
-    import re
-    assert re.match(r"^[0-9A-Z]{26}$", ulid_new())
+def test_load_normalizes_legacy_password_derived_author(docroot):
+    # goal: old annotations remain manageable after the identity migration
+    # case: sidecar contains tk_<hash> author
+    # checks: read path exposes the stable owner
+    sidecar = {
+        "version": 1,
+        "annotations": [
+            {
+                "id": "A" * 26,
+                "quote": "q",
+                "comment": "c",
+                "author": "tk_1234abcd",
+                "ts": 1,
+            }
+        ],
+    }
+    (docroot / "design.html.meta").write_text(json.dumps(sidecar), encoding="utf-8")
+    assert list_for(docroot, "design.html")[0]["author"] == ANNO_AUTHOR
 
 
-def test_ulid_new_is_unique():
-    seen = {ulid_new() for _ in range(1000)}
-    assert len(seen) == 1000
-
-
-def test_author_of_token_is_tk_prefix():
-    assert author_of_token("any").startswith("tk_")
-
-
-def test_author_of_token_is_deterministic():
-    assert author_of_token("hello") == author_of_token("hello")
-
-
-def test_author_of_token_is_irreversible_8_hex():
-    a = author_of_token("hello")
-    suffix = a[len("tk_"):]
-    assert len(suffix) == 8
-    assert all(c in "0123456789abcdef" for c in suffix)
-
-
-def test_author_differs_per_token():
-    assert author_of_token("a") != author_of_token("b")
-
-
-def test_normalize_quote_collapses_whitespace():
+def test_ulid_and_quote_normalization_contract():
+    # goal: ids are URL-safe while quote matching tolerates whitespace
+    # case: generated ids and normalized text
+    # checks: 26 uppercase chars, uniqueness and CJK preservation
+    ids = {ulid_new() for _ in range(1000)}
+    assert len(ids) == 1000
+    assert all(len(value) == 26 and value.isalnum() and value.isupper() for value in ids)
     assert normalize_quote("  hello\n\n world  ") == "hello world"
-
-
-def test_normalize_quote_preserves_cn_punct():
-    # Chinese full-width punctuation must NOT be touched.
     assert normalize_quote("你好，世界") == "你好，世界"

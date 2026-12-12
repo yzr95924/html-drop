@@ -11,6 +11,7 @@ Atomic writes (``.tmp`` then ``os.replace``), ``chmod 0600`` on save
 (token is a credential).
 """
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -44,6 +45,28 @@ class MissingConfigFile(ConfigError):
 
 class InvalidConfig(ConfigError):
     """A config field has an invalid value."""
+
+
+PASSWORD_ENV = "AGENT_HTML_DROP_PASSWORD"
+_PASSWORD_RE = re.compile(r"^[\x21-\x7e]+$")
+
+
+def password_from_env() -> Optional[str]:
+    """Return the deployment password, or None when the env var is unset.
+
+    Personal passwords are allowed. Only values that cannot be carried
+    reliably in an HTTP Bearer header are rejected; the value is never
+    normalized because that would make server and client disagree.
+    """
+    value = os.environ.get(PASSWORD_ENV)
+    if value is None:
+        return None
+    if not _PASSWORD_RE.fullmatch(value):
+        raise InvalidConfig(
+            "{} must contain printable ASCII characters without spaces"
+            .format(PASSWORD_ENV)
+        )
+    return value
 
 
 @dataclass
@@ -98,7 +121,12 @@ def load_config(path: Path) -> Config:
         raise MissingConfigFile(
             "config not found at {}; run `agent-html-drop init` first".format(path)
         )
-    raw = toml_loads(path.read_text(encoding="utf-8"))
+    try:
+        raw = toml_loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise InvalidConfig(
+            "cannot read config {}: {}".format(path, exc)
+        ) from exc
     if not isinstance(raw, dict):
         raise ConfigError(
             "config.toml root must be a table, got: {!r}".format(type(raw))
