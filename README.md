@@ -156,6 +156,8 @@ html-drop-client annotation-rm NAME ID                  # 删除指定批注
 docker compose up -d --force-recreate
 ```
 
+`docker compose restart` 只重启进程，不会重新读取 `.env`，密码保持不变。
+
 修改后旧密码和已有批注 cookie 同时失效。客户端需要把 `HTML_DROP_PASSWORD` 更新为同一个新值。
 
 退出登录会清除当前浏览器的 session cookie。session 是服务端无状态签名 token，已经复制到其他位置的 cookie 在有效期内仍然可用；修改密码会让所有已有 session 立即失效。
@@ -188,6 +190,7 @@ docker compose down
 
 - 不修改、不 reload nginx，也不管理证书。
 - 只有单份管理密码，不支持 mTLS 或 OAuth。
+- 登录没有限流和失败锁定，密码强度是唯一防线。
 - 只有一个 docroot，不支持多租户。
 - 不保存元数据库；标题从 HTML 读取，mtime 和大小来自 `stat`。
 - 管理页只能按文件名即时过滤，不搜索标题或正文。
