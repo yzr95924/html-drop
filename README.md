@@ -68,12 +68,26 @@ demo 命令会覆盖仓库根目录的 `.env`。已有生产配置时，先备�
 
 ## 安装客户端
 
-客户端位于 `client/html-drop-client.py`。如果 agent 机器上没有这个仓库，只需要把这个文件复制过去。
+客户端是单文件、零依赖的 Python 脚本，要求 Python 3.8+。装到 `~/.local/bin`（确保它在 `PATH` 里）。
+
+本机有仓库时：
 
 ```bash
 cp client/html-drop-client.py ~/.local/bin/html-drop-client
 chmod +x ~/.local/bin/html-drop-client
+```
 
+没有仓库时，从 tag 下载（把 `v0.6.1` 换成你要用的版本）：
+
+```bash
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/yzr95924/html-drop/v0.6.1/client/html-drop-client.py -o ~/.local/bin/html-drop-client
+chmod +x ~/.local/bin/html-drop-client
+```
+
+然后设置两个环境变量（每个新 shell 都要设置）：
+
+```bash
 export HTML_DROP_SERVER_URL=https://notes.example.com
 printf '管理密码: '
 read -r -s HTML_DROP_PASSWORD
