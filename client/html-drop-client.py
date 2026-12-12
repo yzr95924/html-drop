@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""html-drop — client for an agent-html-drop server.
+"""html-drop-client — client for html-drop-server.
 
 Single-file, stdlib-only. Configure with two environment variables:
 
-  AGENT_HTML_DROP_URL    server origin, e.g. https://notes.example.com
-  AGENT_HTML_DROP_TOKEN  management password, sent as the Bearer credential
+  HTML_DROP_SERVER_URL  server origin, e.g. https://notes.example.com
+  HTML_DROP_PASSWORD    management password, sent as the Bearer credential
 
 Commands:
   push FILE [--name NAME] [--no-clobber]   upload, print the public URL
@@ -26,8 +26,8 @@ import time
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-URL_ENV = "AGENT_HTML_DROP_URL"
-TOKEN_ENV = "AGENT_HTML_DROP_TOKEN"
+URL_ENV = "HTML_DROP_SERVER_URL"
+PASSWORD_ENV = "HTML_DROP_PASSWORD"
 CHUNK = 64 * 1024
 CONTROL_TIMEOUT = 30
 UPLOAD_TIMEOUT = 300
@@ -59,11 +59,11 @@ def _base_url():
     return url.rstrip("/")
 
 
-def _token():
-    token = os.environ.get(TOKEN_ENV, "").strip()
-    if not token:
-        raise UsageError("{} is not set".format(TOKEN_ENV))
-    return token
+def _password():
+    password = os.environ.get(PASSWORD_ENV, "")
+    if not password:
+        raise UsageError("{} is not set".format(PASSWORD_ENV))
+    return password
 
 
 def _endpoint(path):
@@ -78,7 +78,7 @@ def _connection(timeout):
 
 
 def _call(method, path, body=None, timeout=CONTROL_TIMEOUT):
-    headers = {"Authorization": "Bearer " + _token()}
+    headers = {"Authorization": "Bearer " + _password()}
     if body is not None:
         headers["Content-Type"] = "application/json"
     conn = _connection(timeout)
@@ -137,7 +137,7 @@ def _put_file(path, name, sha, force):
     conn = _connection(timeout=UPLOAD_TIMEOUT)
     try:
         conn.putrequest("PUT", _endpoint("/files/" + quote(name, safe="")) + query)
-        conn.putheader("Authorization", "Bearer " + _token())
+        conn.putheader("Authorization", "Bearer " + _password())
         conn.putheader("Content-Type", "text/html; charset=utf-8")
         conn.putheader("Content-Length", str(path.stat().st_size))
         conn.putheader("Content-SHA256", sha)
@@ -248,13 +248,13 @@ def _cmd_annotation_rm(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="html-drop",
-        description="Upload and manage self-contained HTML on an agent-html-drop server.",
+        prog="html-drop-client",
+        description="Upload and manage HTML on an html-drop-server.",
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    p = sub.add_parser("push", help="Upload an HTML file and print its public URL.")
-    p.add_argument("file")
+    p = sub.add_parser("push", help="Upload a local HTML file and print its public URL.")
+    p.add_argument("file", help="Local HTML file to upload.")
     p.add_argument("--name", help="Filename on the server (default: basename of FILE).")
     p.add_argument(
         "--no-clobber", action="store_true",
@@ -263,25 +263,25 @@ def build_parser():
     p.set_defaults(func=_cmd_push)
 
     p = sub.add_parser("ls", help="List files on the server.")
-    p.add_argument("--json", action="store_true", help="Print raw JSON.")
+    p.add_argument("--json", action="store_true", help="Print the public list as JSON.")
     p.set_defaults(func=_cmd_ls)
 
-    p = sub.add_parser("rm", help="Delete a file.")
-    p.add_argument("name")
+    p = sub.add_parser("rm", help="Delete a server file.")
+    p.add_argument("name", help="Server filename, including .html.")
     p.set_defaults(func=_cmd_rm)
 
-    p = sub.add_parser("url", help="Print the public URL for a filename.")
-    p.add_argument("name")
+    p = sub.add_parser("url", help="Print the public URL for a server filename.")
+    p.add_argument("name", help="Server filename, including .html.")
     p.set_defaults(func=_cmd_url)
 
-    p = sub.add_parser("annotations", help="List annotations on a file.")
-    p.add_argument("name")
-    p.add_argument("--json", action="store_true", help="Print raw JSON.")
+    p = sub.add_parser("annotations", help="List annotations for a server file.")
+    p.add_argument("name", help="Server filename, including .html.")
+    p.add_argument("--json", action="store_true", help="Print annotations as JSON.")
     p.set_defaults(func=_cmd_annotations)
 
     p = sub.add_parser("annotation-rm", help="Delete an annotation by id.")
-    p.add_argument("name")
-    p.add_argument("id")
+    p.add_argument("name", help="Server filename, including .html.")
+    p.add_argument("id", help="Annotation id from annotations --json.")
     p.set_defaults(func=_cmd_annotation_rm)
 
     return parser

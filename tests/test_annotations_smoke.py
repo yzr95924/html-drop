@@ -11,9 +11,9 @@ import threading
 
 import pytest
 
-from agent_html_drop.api import register_routes
-from agent_html_drop.config import Config
-from agent_html_drop.server import make_server, routes
+from html_drop_server.api import register_routes
+from html_drop_server.config import Config
+from html_drop_server.server import make_server, routes
 
 
 @pytest.fixture
@@ -29,8 +29,8 @@ def live_server(tmp_path):
     cfg = Config(
         host="127.0.0.1", port=0, docroot=str(docroot),
         public_base_url="https://notes.example.com",
-        max_file_size=50 * 1024 * 1024, token="smoke-token",
-        extra_top={}, extra_auth={},
+        max_file_size=50 * 1024 * 1024, password="smoke-password",
+        extra_top={},
     )
     register_routes(cfg)
     srv = make_server("127.0.0.1", 0, quiet=True)
@@ -63,7 +63,7 @@ def test_full_annotation_roundtrip(live_server):
 
     # 1. Browser auth → cookie.
     r = _http("POST", host, port, "/api/auth",
-              headers={"Authorization": "Bearer " + cfg.token})
+              headers={"Authorization": "Bearer " + cfg.password})
     assert r.status == 204
     from http.cookies import SimpleCookie
     sc = SimpleCookie()
@@ -92,7 +92,7 @@ def test_full_annotation_roundtrip(live_server):
     # 4. Agent deletes via Bearer (privileged — no author/cookie needed).
     r = _http("DELETE", host, port,
               "/api/files/design.html/annotations/" + anno["id"],
-              headers={"Authorization": "Bearer " + cfg.token})
+              headers={"Authorization": "Bearer " + cfg.password})
     assert json.loads(r.read())["deleted"] is True
 
     # 5. Confirm gone.

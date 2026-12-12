@@ -1,25 +1,25 @@
-# agent-html-drop — production profile.
+# html-drop-server — production profile.
 #
 # TLS is terminated by your edge nginx, which reverse-proxies HTTPS to this
 # loopback-bound daemon. The daemon itself serves /files/* and the API over
 # plain HTTP inside the host network namespace.
 #
 # Required .env values:
-#   AGENT_HTML_DROP_PASSWORD=<non-empty printable ASCII, no spaces>
+#   HTML_DROP_PASSWORD=<non-empty printable ASCII, no spaces>
 #   PUBLIC_BASE_URL=https://<your-public-origin>
 # Single-quote the password if it contains '$':
-#   AGENT_HTML_DROP_PASSWORD='p$ssword'
+#   HTML_DROP_PASSWORD='p$ssword'
 #
 # Local demo (plain HTTP, 0.0.0.0) uses docker-compose.demo.yaml instead.
-name: agent-html-drop
+name: html-drop-server
 
 services:
-  agent-html-drop:
-    image: ghcr.io/yzr95924/agent-html-drop:0.5.0
+  html-drop-server:
+    image: ghcr.io/yzr95924/html-drop-server:0.6.0
     restart: unless-stopped
     environment:
       # Missing or empty values fail at container startup.
-      AGENT_HTML_DROP_PASSWORD: "${AGENT_HTML_DROP_PASSWORD:?set AGENT_HTML_DROP_PASSWORD in .env}"
+      HTML_DROP_PASSWORD: "${HTML_DROP_PASSWORD:?set HTML_DROP_PASSWORD in .env}"
       PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL to the HTTPS origin}"
       # Production defaults: HTTPS-only cookies and a 30-minute session.
       ALLOW_INSECURE_ANNOTATIONS: "0"

@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>agent-html-drop</title>
+  <title>html-drop</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body data-view="files">
-  <dialog id="anno-token-dialog" aria-labelledby="anno-token-title">
-    <form method="dialog" id="anno-token-form">
-      <h2 id="anno-token-title">进入批注模式</h2>
-      <p>输入管理密码（Docker 部署时由 <code>AGENT_HTML_DROP_PASSWORD</code> 配置）</p>
-      <input id="anno-token-input" type="password" autocomplete="off" aria-label="管理密码"
+  <dialog id="login-dialog" aria-labelledby="login-title">
+    <form method="dialog" id="login-form">
+      <h2 id="login-title">登录</h2>
+      <p>输入管理密码（由服务端环境变量 <code>HTML_DROP_PASSWORD</code> 配置）</p>
+      <input id="login-password" type="password" autocomplete="off" aria-label="管理密码"
         placeholder="管理密码">
       <menu>
-        <button type="button" id="anno-token-cancel">取消</button>
-        <button type="submit" id="anno-token-submit">进入</button>
+        <button type="button" id="login-cancel">取消</button>
+        <button type="submit" id="login-submit">登录</button>
       </menu>
-      <p id="anno-token-error" class="error" hidden></p>
+      <p id="login-error" class="error" hidden></p>
     </form>
   </dialog>
 
@@ -39,7 +39,8 @@
   <main class="workspace">
     <aside id="files-section" class="files-panel" aria-label="文件">
       <div class="panel-head">
-        <h1>agent-html-drop</h1>
+        <h1>html-drop</h1>
+        <button id="login-toggle" type="button" class="btn" aria-pressed="false">登录</button>
         <button id="files-collapse" type="button" class="icon-button" aria-label="收起文件列表"
           title="收起文件列表">‹</button>
       </div>
@@ -64,7 +65,7 @@
       </div>
       <div id="empty-state" class="empty-state" hidden>
         <strong>还没有文件</strong>
-        <span>用 <code>html-drop push</code> 上传第一篇</span>
+        <span>用 <code>html-drop-client push</code> 上传第一篇</span>
       </div>
       <div id="load-error" role="alert" hidden>
         <span id="load-error-text"></span>
@@ -79,7 +80,7 @@
     <section id="reader" class="reader" aria-label="阅读区">
       <div id="preview-empty" class="preview-empty">
         <strong>选择一个文件开始阅读</strong>
-        <span class="hint">上传使用 <code>html-drop push</code></span>
+        <span class="hint">上传使用 <code>html-drop-client push</code></span>
       </div>
 
       <section id="preview-section" aria-label="预览" hidden>
@@ -92,15 +93,8 @@
           </div>
           <div class="preview-actions">
             <button id="preview-copy" type="button" class="btn">复制链接</button>
-            <button id="toc-toggle" type="button" class="btn" aria-pressed="false" hidden>大纲</button>
-            <div class="menu-wrap">
-              <button id="preview-more" type="button" class="btn" aria-haspopup="menu"
-                aria-expanded="false" aria-controls="preview-menu">更多</button>
-              <div id="preview-menu" class="preview-menu" role="menu" hidden>
-                <button id="anno-toggle" type="button" role="menuitem" aria-pressed="false">批注</button>
-                <button id="theme-toggle" type="button" role="menuitem">切换到浅色</button>
-              </div>
-            </div>
+            <button id="login-toggle-preview" type="button" class="btn">登录</button>
+            <button id="theme-toggle" type="button" class="btn">切换到浅色</button>
           </div>
         </div>
         <iframe id="preview-frame" sandbox="allow-same-origin" title="预览"></iframe>

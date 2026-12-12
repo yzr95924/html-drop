@@ -1,7 +1,8 @@
 """Tests for file-name validation, atomic storage and file listing."""
 import pytest
 
-from agent_html_drop._legacy_storage import (
+from html_drop_server import _legacy_storage as storage
+from html_drop_server._legacy_storage import (
     Conflict,
     DocrootUnwritable,
     InvalidName,
@@ -178,6 +179,42 @@ def test_list_files_filters_and_reports_metadata(tmp_path):
     assert by_name["a.html"].mtime > 0
     assert by_name["binary.html"].title is None
     assert list_files(tmp_path / "missing") == []
+
+
+def test_list_files_reads_only_prefix_for_early_title(tmp_path, monkeypatch):
+    # goal: an early title avoids scanning the rest of a large document
+    # case: a 128 KiB document whose title is at the beginning
+    # checks: the parser receives one bounded block
+    docroot = tmp_path / "notes"
+    docroot.mkdir()
+    content = "<title>Early</title>" + "x" * (128 * 1024)
+    (docroot / "early.html").write_text(content)
+
+    parsed = []
+    original = storage._parse_title
+
+    def record(text):
+        parsed.append(text)
+        return original(text)
+
+    monkeypatch.setattr(storage, "_parse_title", record)
+    info = list_files(docroot)[0]
+    assert info.title == "Early"
+    assert len(parsed) == 1
+    assert len(parsed[0]) < len(content)
+
+
+def test_list_files_falls_back_for_late_title(tmp_path):
+    # goal: a title beyond the bounded prefix is still discovered
+    # case: the title starts after 128 KiB of leading content
+    # checks: fallback reports the title
+    docroot = tmp_path / "notes"
+    docroot.mkdir()
+    content = "x" * (128 * 1024) + "<title>Late</title>"
+    (docroot / "late.html").write_text(content)
+
+    info = list_files(docroot)[0]
+    assert info.title == "Late"
 
 
 def test_delete_success_and_missing(tmp_path):

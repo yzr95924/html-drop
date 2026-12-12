@@ -1,4 +1,4 @@
-"""TOML parsing/dumping for agent-html-drop.
+"""TOML parsing/dumping for html-drop-server.
 
 The dumper is hand-written because stdlib ``tomllib`` has no write API.
 """

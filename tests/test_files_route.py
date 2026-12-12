@@ -6,12 +6,12 @@ import threading
 
 import pytest
 
-from agent_html_drop import api as api_mod
-from agent_html_drop import server as srv
-from agent_html_drop.config import Config
+from html_drop_server import api as api_mod
+from html_drop_server import server as srv
+from html_drop_server.config import Config
 
 
-TOKEN = "x" * 64
+PASSWORD = "x" * 64
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def http_with_files(tmp_path):
         public_base_url="https://notes.example.com",
         port=8765,
         max_file_size=1024 * 1024,
-        token=TOKEN,
+        password=PASSWORD,
     )
     srv.routes.clear()
     api_mod.register_routes(cfg)
@@ -49,7 +49,7 @@ def _get(httpd, path):
         conn.close()
 
 
-def _put(httpd, path, body, *, auth=TOKEN, content_length=None, content_sha256=None):
+def _put(httpd, path, body, *, auth=PASSWORD, content_length=None, content_sha256=None):
     host, port = httpd.server_address
     conn = http.client.HTTPConnection(host, port, timeout=5)
     try:
@@ -75,7 +75,7 @@ def _put_until_cap(httpd, path, declared_length, send_body):
     conn = http.client.HTTPConnection(host, port, timeout=5)
     try:
         conn.putrequest("PUT", path)
-        conn.putheader("Authorization", "Bearer " + TOKEN)
+        conn.putheader("Authorization", "Bearer " + PASSWORD)
         conn.putheader("Content-Type", "text/html")
         conn.putheader("Content-Length", str(declared_length))
         conn.endheaders()
@@ -137,7 +137,7 @@ def test_annotation_viewer_injection_cases(http_with_files):
     # goal: inject the read-only viewer once, only when annotations exist
     # case: annotated with/without body/html, existing viewer, plain document
     # checks: exactly one tag in the right place; no change when unannotated
-    from agent_html_drop.storage import annotations as anno_store
+    from html_drop_server.storage import annotations as anno_store
 
     httpd, _, docroot = http_with_files
 
@@ -218,7 +218,7 @@ def test_put_requires_a_bounded_content_length(http_with_files):
     conn = http.client.HTTPConnection(host, port, timeout=2)
     try:
         conn.putrequest("PUT", "/files/x.html")
-        conn.putheader("Authorization", "Bearer " + TOKEN)
+        conn.putheader("Authorization", "Bearer " + PASSWORD)
         conn.endheaders()
         conn.send(b"<html>x</html>")
         assert conn.getresponse().status == 411
@@ -242,7 +242,7 @@ def test_put_conflicts_and_sha_rollback(http_with_files):
     # goal: overwrite skips conflict only with force and never on bad integrity
     # case: conflict, force, case variant and SHA mismatch
     # checks: statuses, preserved casing and unchanged bytes on failure
-    from agent_html_drop.storage import annotations as anno_store
+    from html_drop_server.storage import annotations as anno_store
 
     httpd, _, docroot = http_with_files
     (docroot / "Design.HTML").write_bytes(b"old")

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package the agent-html-drop daemon image into a portable .tar.gz.
+# Package the html-drop-server daemon image into a portable .tar.gz.
 #
 # Builds the image, then `docker save | gzip` into a single tarball that any
 # Docker host can `docker load` — for air-gapped / offline targets that can't
@@ -11,17 +11,17 @@
 # build is identical to the BuildKit one.
 #
 # Usage:
-#   bash scripts/docker-save.sh                                 # → agent-html-drop.tar.gz
-#   IMG=agent-html-drop:0.2.4 OUT=/tmp/x.tar.gz bash scripts/docker-save.sh
+#   bash scripts/docker-save.sh                                 # → html-drop-server.tar.gz
+#   IMG=html-drop-server:0.6.0 OUT=/tmp/x.tar.gz bash scripts/docker-save.sh
 #
 # Then on the target host:
-#   docker load -i agent-html-drop.tar.gz                      # → agent-html-drop:latest
+#   docker load -i html-drop-server.tar.gz                      # → html-drop-server:latest
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-IMG="${IMG:-agent-html-drop:latest}"
-OUT="${OUT:-agent-html-drop.tar.gz}"
+IMG="${IMG:-html-drop-server:latest}"
+OUT="${OUT:-html-drop-server.tar.gz}"
 TMP="${OUT}.tmp"
 trap 'rm -f "$TMP"' EXIT
 

@@ -5,13 +5,13 @@ import threading
 
 import pytest
 
-from agent_html_drop import api as api_mod
-from agent_html_drop import server as srv
-from agent_html_drop.config import Config
+from html_drop_server import api as api_mod
+from html_drop_server import server as srv
+from html_drop_server.config import Config
 
 
-TOKEN = "x" * 64
-AUTH = "Bearer " + TOKEN
+PASSWORD = "x" * 64
+AUTH = "Bearer " + PASSWORD
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def http_with_api(tmp_path):
         public_base_url="https://notes.example.com",
         port=8765,
         max_file_size=1024 * 1024,
-        token=TOKEN,
+        password=PASSWORD,
     )
     srv.routes.clear()
     api_mod.register_routes(cfg)
@@ -52,7 +52,7 @@ def _request(httpd, method, path, headers=None):
 def test_health_and_public_file_list(http_with_api):
     # goal: health and file metadata are public and complete
     # case: empty list, stale auth header, then mixed docroot
-    # checks: health fields, ignored stale Bearer, HTML filtering and URLs
+    # checks: health fields, ignored stale credential, HTML filtering and URLs
     httpd, _, docroot = http_with_api
     status, _, body = _request(httpd, "GET", "/api/health")
     assert status == 200
@@ -77,9 +77,9 @@ def test_health_and_public_file_list(http_with_api):
     assert files[0]["size"] > 0
 
 
-def test_delete_requires_bearer_and_handles_all_outcomes(http_with_api):
+def test_delete_requires_password_and_handles_all_outcomes(http_with_api):
     # goal: deletion is authenticated and distinguishes invalid/missing/existing
-    # case: no/wrong bearer, invalid name, missing file, then existing file
+    # case: no/wrong password, invalid name, missing file, then existing file
     # checks: 401, 400, 404 and 200 with cascade
     httpd, _, docroot = http_with_api
     assert _request(httpd, "DELETE", "/api/files/design.html")[0] == 401
@@ -112,9 +112,9 @@ def test_delete_requires_bearer_and_handles_all_outcomes(http_with_api):
     assert not (docroot / "design.html").exists()
 
 
-def test_nginx_config_renders_and_requires_bearer(http_with_api):
+def test_nginx_config_renders_and_requires_password(http_with_api):
     # goal: operators can render the proxy snippet only with credentials
-    # case: missing Bearer, then authenticated request
+    # case: missing password, then authenticated request
     # checks: 401 then rendered port/body cap without a server wrapper
     httpd, cfg, _ = http_with_api
     assert _request(httpd, "GET", "/api/nginx-config")[0] == 401

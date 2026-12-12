@@ -1,4 +1,4 @@
-"""agent-html-drop CLI test runner — like model_switch's _cli_runner.py.
+"""html-drop-server CLI test runner — like model_switch's _cli_runner.py.
 
 Captures stdin/stdout/stderr and returns a SimpleNamespace. The
 ``autouse`` conftest fixture redirects paths so tests never touch real
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 
 def invoke(args, input=None):
-    from agent_html_drop.cli import main as cli_main
+    from html_drop_server.cli import main as cli_main
 
     saved_stdin, saved_stdout, saved_stderr = sys.stdin, sys.stdout, sys.stderr
     sys.stdin = io.StringIO(input if input is not None else "")

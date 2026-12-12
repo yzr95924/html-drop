@@ -6,7 +6,7 @@ direction one-way (api depends on storage, never the other way).
 
 Filenames are validated against
 ``^[A-Za-z0-9._-]+\\.html$`` (case-insensitive ``.html`` suffix) — see
-``validate_name``. Length cap 200 chars (per design §4). Path traversal
+``validate_name``. Length cap 200 chars. Path traversal
 is double-defended: regex blocks ``/`` and ``..``, plus a ``resolve()``-
 based check catches symlinks pointing outside the docroot.
 """
@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 
-# Filename policy (matches docs/design.md §4).
+# Filename policy.
 # IGNORECASE: `.html`, `.HTML`, `.Html` all valid. Character class
 # `[A-Za-z0-9._-]` already covers the body.
 _NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.html$", re.IGNORECASE)
@@ -26,6 +26,7 @@ _MAX_NAME_LEN = 200
 
 # `<title>...</title>` — greedy across the body, allowing newlines.
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.DOTALL | re.IGNORECASE)
+_TITLE_PREFIX_CHARS = 64 * 1024
 
 
 class StorageError(Exception):
@@ -346,7 +347,7 @@ def list_files(docroot: Path) -> List[FileInfo]:
     """List all ``*.html`` files directly under ``docroot``.
 
     Symlinks and non-html files are ignored. Title parsing is best-effort
-    (binary or non-UTF-8 files yield ``title=None``).
+    and stops after the leading block once a title is found.
     """
     if not docroot.exists() or not docroot.is_dir():
         return []
@@ -360,12 +361,7 @@ def list_files(docroot: Path) -> List[FileInfo]:
         if not _NAME_RE.match(entry.name):
             continue
         st = entry.stat()
-        title = None
-        try:
-            title = _parse_title(entry.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, OSError):
-            # Binary or unreadable — leave title as None.
-            pass
+        title = _read_title(entry)
         out.append(
             FileInfo(
                 name=entry.name,
@@ -418,6 +414,19 @@ def sha256_file(path: Path, *, max_size: Optional[int] = None) -> str:
                     "file exceeds max_size {}".format(max_size)
                 )
     return h.hexdigest()
+
+
+def _read_title(path: Path) -> Optional[str]:
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            prefix = f.read(_TITLE_PREFIX_CHARS)
+            title = _parse_title(prefix)
+            if title is not None:
+                return title
+            f.seek(0)
+            return _parse_title(f.read())
+    except (UnicodeDecodeError, OSError):
+        return None
 
 
 def _parse_title(content: str) -> Optional[str]:

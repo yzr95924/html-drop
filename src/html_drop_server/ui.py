@@ -1,11 +1,9 @@
 """Serve the bundled management page (HTML + CSS + JS).
 
-The page itself is **not** Bearer-protected — it contains no secrets,
-just an empty shell + JS that fetches ``/api/files`` with the user's
-pasted token. All sensitive operations happen at the ``/api/*`` layer,
-which still requires Bearer. (Deviates from design §7.3 literal wording
-for UX; the security boundary is unchanged because no data is exposed
-without auth.)
+The page itself is **not** password-protected: it contains no secrets,
+just an empty shell and JS that fetches the public ``/api/files`` list.
+All sensitive operations happen at the ``/api/*`` layer, which requires
+the management password.
 
 Routes:
 
@@ -18,7 +16,7 @@ Routes:
 """
 import os
 
-from agent_html_drop import server as srv
+from html_drop_server import server as srv
 
 
 _HERE = os.path.dirname(__file__)

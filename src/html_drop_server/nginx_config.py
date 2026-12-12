@@ -9,12 +9,9 @@ module). Three placeholders are substituted:
   - ``{{MAX_FILE_SIZE}}``  -> nginx ``client_max_body_size`` in bytes, so
                              the edge cap matches the daemon's
 
-Since 2026-08-02 (design §15.3.3) the snippet is a *pure reverse proxy*:
-the daemon serves /files/* itself, so nginx no longer aliases a docroot
-and TLS is the user's nginx's job. The ``{{DOCROOT}}`` placeholder is
-gone with it.
-
-Design §7.3 / §12 / §15.3.3.
+Since 2026-08-02 the snippet is a *pure reverse proxy*: the daemon serves
+/files/* itself, so nginx no longer aliases a docroot and TLS is the user's
+nginx's job. The ``{{DOCROOT}}`` placeholder is gone with it.
 """
 import os
 

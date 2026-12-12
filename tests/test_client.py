@@ -1,8 +1,9 @@
-"""End-to-end tests for client/html-drop.py against a live daemon.
+"""End-to-end tests for client/html-drop-client.py against a live daemon.
 
 The client is a standalone script (no package import), so each case runs
-it in a subprocess with only AGENT_HTML_DROP_URL / AGENT_HTML_DROP_TOKEN
-in the environment — the same way an agent host invokes it.
+it in a subprocess with only HTML_DROP_SERVER_URL /
+HTML_DROP_PASSWORD in the environment — the same way an agent host
+invokes it.
 """
 import json
 import os
@@ -13,14 +14,14 @@ from pathlib import Path
 
 import pytest
 
-from agent_html_drop import api as api_mod
-from agent_html_drop import server as srv
-from agent_html_drop.config import Config
-from agent_html_drop.storage import annotations as anno_store
+from html_drop_server import api as api_mod
+from html_drop_server import server as srv
+from html_drop_server.config import Config
+from html_drop_server.storage import annotations as anno_store
 
 
-CLIENT = Path(__file__).resolve().parents[1] / "client" / "html-drop.py"
-TOKEN = "client-test-token"
+CLIENT = Path(__file__).resolve().parents[1] / "client" / "html-drop-client.py"
+PASSWORD = "client-test-password"
 PUBLIC_BASE = "https://notes.example.com"
 
 
@@ -33,7 +34,7 @@ def live_server(tmp_path):
         public_base_url=PUBLIC_BASE,
         port=8765,
         max_file_size=8 * 1024 * 1024,
-        token=TOKEN,
+        password=PASSWORD,
     )
     srv.routes.clear()
     api_mod.register_routes(cfg)
@@ -49,16 +50,16 @@ def live_server(tmp_path):
         srv.routes.clear()
 
 
-def _run(base_url, *args, token=TOKEN):
+def _run(base_url, *args, password=PASSWORD):
     env = dict(os.environ)
     if base_url is None:
-        env.pop("AGENT_HTML_DROP_URL", None)
+        env.pop("HTML_DROP_SERVER_URL", None)
     else:
-        env["AGENT_HTML_DROP_URL"] = base_url
-    if token is None:
-        env.pop("AGENT_HTML_DROP_TOKEN", None)
+        env["HTML_DROP_SERVER_URL"] = base_url
+    if password is None:
+        env.pop("HTML_DROP_PASSWORD", None)
     else:
-        env["AGENT_HTML_DROP_TOKEN"] = token
+        env["HTML_DROP_PASSWORD"] = password
     return subprocess.run(
         [sys.executable, str(CLIENT), *args],
         capture_output=True,
@@ -142,35 +143,44 @@ def test_push_invalid_basename_hints_name_flag(live_server, tmp_path):
 
 def test_push_missing_url_env_is_usage_error(tmp_path):
     # goal: the client refuses to run without its server origin
-    # case: AGENT_HTML_DROP_URL unset
+    # case: HTML_DROP_SERVER_URL unset
     # checks: exit 2, stderr names the variable
     source = tmp_path / "x.html"
     source.write_text("<html></html>", encoding="utf-8")
     result = _run(None, "push", str(source))
     assert result.returncode == 2
-    assert "AGENT_HTML_DROP_URL" in result.stderr
+    assert "HTML_DROP_SERVER_URL" in result.stderr
 
 
-def test_push_missing_token_env_is_usage_error(live_server, tmp_path):
-    # goal: the client refuses to run without its token
-    # case: AGENT_HTML_DROP_TOKEN unset
-    # checks: exit 2, stderr names the variable
+def test_all_commands_require_password(live_server, tmp_path):
+    # goal: every html-drop-client command uses the management password
+    # case: HTML_DROP_PASSWORD unset for reads and writes
+    # checks: all commands exit 2 and name the variable
     base, _ = live_server
     source = tmp_path / "x.html"
     source.write_text("<html></html>", encoding="utf-8")
-    result = _run(base, "push", str(source), token=None)
-    assert result.returncode == 2
-    assert "AGENT_HTML_DROP_TOKEN" in result.stderr
+    commands = [
+        ("push", str(source)),
+        ("ls",),
+        ("url", "design.html"),
+        ("rm", "design.html"),
+        ("annotations", "design.html"),
+        ("annotation-rm", "design.html", "missing-id"),
+    ]
+    for command in commands:
+        result = _run(base, *command, password=None)
+        assert result.returncode == 2, (command, result.stderr)
+        assert "HTML_DROP_PASSWORD" in result.stderr, command
 
 
-def test_push_wrong_token_exits_nonzero(live_server, tmp_path):
-    # goal: a rejected token is a request failure, not a usage error
-    # case: push with a wrong token
+def test_push_wrong_password_exits_nonzero(live_server, tmp_path):
+    # goal: a rejected password is a request failure, not a usage error
+    # case: push with a wrong password
     # checks: exit 1, stderr says unauthorized
     base, _ = live_server
     source = tmp_path / "x.html"
     source.write_text("<html></html>", encoding="utf-8")
-    result = _run(base, "push", str(source), token="wrong")
+    result = _run(base, "push", str(source), password="wrong")
     assert result.returncode == 1
     assert "unauthorized" in result.stderr
 
@@ -230,7 +240,7 @@ def test_url_uses_server_public_base_url(live_server):
 
 def test_annotations_list_and_delete(live_server):
     # goal: the agent can list and delete annotations over HTTP
-    # case: one annotation authored by a browser token, then annotation-rm
+    # case: one annotation authored through a browser session, then annotation-rm
     # checks: list sees it, delete succeeds, store is empty
     base, docroot = live_server
     (docroot / "design.html").write_text("<html></html>", encoding="utf-8")

@@ -1,7 +1,7 @@
 """Static contracts for the annotation UI and public viewer."""
 from pathlib import Path
 
-UI_DIR = Path(__file__).resolve().parent.parent / "src" / "agent_html_drop" / "ui"
+UI_DIR = Path(__file__).resolve().parent.parent / "src" / "html_drop_server" / "ui"
 
 
 def _html():
@@ -25,12 +25,12 @@ def test_annotation_controls_exist():
     # case: management page markup
     # checks: stable element ids and user-facing password labels
     html = _html()
-    assert 'id="anno-toggle"' in html
-    assert '<dialog id="anno-token-dialog"' in html
-    assert 'id="anno-token-input"' in html
-    assert 'id="anno-token-submit"' in html
+    assert 'id="login-toggle"' in html
+    assert '<dialog id="login-dialog"' in html
+    assert 'id="login-password"' in html
+    assert 'id="login-submit"' in html
     assert "管理密码" in html
-    assert "AGENT_HTML_DROP_PASSWORD" in html
+    assert "HTML_DROP_PASSWORD" in html
     assert 'id="anno-sidebar"' in html
     assert 'id="anno-list"' in html
     assert '<dialog id="anno-add-dialog"' in html
@@ -69,13 +69,13 @@ def test_iframe_is_same_origin_and_scriptless():
 
 
 def test_session_probe_avoids_redundant_password_prompt():
-    # goal: a valid HttpOnly session re-enters annotation mode without a prompt
-    # case: user clicks the annotation toggle
-    # checks: /api/auth is probed and the dialog is only the fallback
+    # goal: a valid HttpOnly session restores login without a prompt
+    # case: management page startup
+    # checks: /api/auth is probed and success flips the login state
     js = _js()
     assert "probeSession" in js
     assert "/api/auth" in js
-    assert "probeSession(enterAnnoMode, openTokenDialog)" in js
+    assert "setLoggedIn(true)" in js
 
 
 def test_new_annotation_flow_contract():
@@ -171,19 +171,19 @@ def test_sidebar_layout_and_keyboard_fold_contract():
     assert "if (!c) $annoSidebarRefresh.focus();" in app
 
 
-def test_browser_delete_is_confirmed_and_mode_gated():
-    # goal: only annotation mode exposes destructive document deletion
+def test_browser_delete_is_confirmed_and_login_gated():
+    # goal: only a logged-in session exposes destructive document deletion
     # case: per-row delete button and its click handler
-    # checks: confirmation, DELETE call and CSS mode gating
+    # checks: confirmation, DELETE call and CSS login gating
     app = _js()
     css = _css()
     assert "deleteFile" in app
     assert "window.confirm" in app
     assert 'method: "DELETE"' in app
     assert "row-delete" in app
-    assert '"anno-mode"' in app
+    assert '"logged-in"' in app
     assert "row-delete" in css
-    assert "anno-mode" in css
+    assert "logged-in" in css
 
 
 def test_annotation_errors_do_not_clear_existing_data():

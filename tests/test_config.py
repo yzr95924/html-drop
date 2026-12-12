@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from agent_html_drop.config import (
+from html_drop_server.config import (
     Config,
     InvalidConfig,
     MissingConfigFile,
@@ -35,8 +35,8 @@ def test_load_config_wraps_unreadable_files(tmp_path, payload):
 
 
 def test_config_roundtrip_preserves_owned_and_unknown_fields(tmp_path):
-    # goal: save/load is lossless, including third-party extension keys
-    # case: all owned fields plus unknown top-level and [auth] keys
+    # goal: save/load is lossless for settings and third-party extension keys
+    # case: all owned fields plus an unknown top-level key
     # checks: values and extras survive a roundtrip
     p = tmp_path / "config.toml"
     cfg = Config(
@@ -47,9 +47,7 @@ def test_config_roundtrip_preserves_owned_and_unknown_fields(tmp_path):
         max_file_size=12345,
         allow_insecure_annotations=True,
         anno_session_max_age=3600,
-        token="x" * 64,
         extra_top={"schema_version": 7},
-        extra_auth={"rotation_count": 3},
     )
     save_config(p, cfg)
     loaded = load_config(p)
@@ -60,9 +58,8 @@ def test_config_roundtrip_preserves_owned_and_unknown_fields(tmp_path):
     assert loaded.max_file_size == 12345
     assert loaded.allow_insecure_annotations is True
     assert loaded.anno_session_max_age == 3600
-    assert loaded.token == "x" * 64
+    assert loaded.password is None
     assert loaded.extra_top == {"schema_version": 7}
-    assert loaded.extra_auth == {"rotation_count": 3}
 
     loaded.port = 9001
     save_config(p, loaded)
@@ -72,7 +69,7 @@ def test_config_roundtrip_preserves_owned_and_unknown_fields(tmp_path):
 
 def test_load_config_rejects_wrong_field_types(tmp_path):
     # goal: type errors fail at the config boundary
-    # case: invalid top-level fields and auth shapes
+    # case: invalid top-level fields
     # checks: each invalid document raises InvalidConfig
     invalid_documents = [
         'host = 12345\n',
@@ -80,8 +77,6 @@ def test_load_config_rejects_wrong_field_types(tmp_path):
         'max_file_size = "big"\n',
         'anno_session_max_age = "1800"\n',
         'allow_insecure_annotations = "yes"\n',
-        'auth = "token"\n',
-        '[auth]\ntoken = 123\n',
     ]
     for document in invalid_documents:
         p = tmp_path / "invalid.toml"
@@ -94,25 +89,23 @@ def test_config_defaults(tmp_path):
     # goal: new configs default to the secure annotation behavior
     # case: Config without optional fields
     # checks: 30-minute sessions and HTTPS-only cookies
-    cfg = Config(token="x" * 64)
+    cfg = Config()
     assert cfg.anno_session_max_age == 1800
     assert cfg.allow_insecure_annotations is False
 
 
 def test_save_config_is_private_and_atomic(tmp_path):
-    # goal: credentials never sit in group/world-readable or half-written files
-    # case: save into a new directory, then save without a token
-    # checks: parent created, mode 0600, no tmp, auth omitted when empty
+    # goal: config never sits in group/world-readable or half-written files
+    # case: save into a new directory
+    # checks: parent created, mode 0600, no tmp, password omitted
     p = tmp_path / "nested" / "config.toml"
-    save_config(p, Config(token="x" * 64))
+    save_config(p, Config(password="x" * 64))
     assert p.exists()
     assert os.stat(p).st_mode & 0o777 == 0o600
     assert not p.with_suffix(p.suffix + ".tmp").exists()
-
-    no_auth = tmp_path / "no-token.toml"
-    save_config(no_auth, Config())
-    text = no_auth.read_text(encoding="utf-8")
+    text = p.read_text(encoding="utf-8")
     assert "[auth]" not in text
+    assert "password" not in text
     assert "host" in text and "port" in text
 
 
@@ -134,24 +127,24 @@ def test_password_from_env_matrix(monkeypatch):
 
 def test_validate_for_serve_accepts_default_config():
     # goal: a normal config needs no extra validation switches
-    # case: default token-bearing config
+    # case: default config with a password
     # checks: validation passes
-    validate_for_serve(Config(token="x" * 64))
+    validate_for_serve(Config(password="x" * 64))
 
 
 def test_validate_for_serve_rejects_unusable_values():
     # goal: the daemon fails fast on every unusable runtime value
-    # case: port, sizes, identity and credential fields
+    # case: port, sizes, identity and password fields
     # checks: each case raises InvalidConfig with a useful message
     cases = [
-        (Config(), "token is missing"),
-        (Config(token="x" * 64, port=0), "port must be in 1..65535"),
-        (Config(token="x" * 64, port=99999), "port must be in 1..65535"),
-        (Config(token="x" * 64, max_file_size=0), "max_file_size must be positive"),
-        (Config(token="x" * 64, docroot=""), "docroot must be a non-empty"),
-        (Config(token="x" * 64, public_base_url=""), "public_base_url must be a non-empty"),
+        (Config(), PASSWORD_ENV),
+        (Config(password="x" * 64, port=0), "port must be in 1..65535"),
+        (Config(password="x" * 64, port=99999), "port must be in 1..65535"),
+        (Config(password="x" * 64, max_file_size=0), "max_file_size must be positive"),
+        (Config(password="x" * 64, docroot=""), "docroot must be a non-empty"),
+        (Config(password="x" * 64, public_base_url=""), "public_base_url must be a non-empty"),
         (
-            Config(token="x" * 64, anno_session_max_age=0),
+            Config(password="x" * 64, anno_session_max_age=0),
             "anno_session_max_age must be positive",
         ),
     ]

@@ -5,8 +5,8 @@ import threading
 
 import pytest
 
-from agent_html_drop import server as srv
-from agent_html_drop import ui as ui_mod
+from html_drop_server import server as srv
+from html_drop_server import ui as ui_mod
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def test_ui_assets_are_served(ui_server):
     # case: every management/public UI path
     # checks: status, content type and a stable marker per asset
     expected = [
-        ("/", "text/html", b"agent-html-drop"),
+        ("/", "text/html", b"html-drop"),
         ("/style.css", "text/css", b"--bg"),
         ("/app.js", "javascript", b"function preview"),
         ("/anno-viewer.js", "javascript", b"buildTextMap"),
@@ -54,14 +54,11 @@ def test_ui_assets_are_served(ui_server):
         assert marker in body
 
 
-def test_index_does_not_accept_or_persist_credentials(ui_server):
-    # goal: the browser never stores a management credential
-    # case: page markup, storage access and a 401 response
-    # checks: no token controls; only layout keys; no sessionStorage
+def test_index_does_not_persist_credentials(ui_server):
+    # goal: the browser never stores the management password
+    # case: page storage access
+    # checks: only layout keys; no sessionStorage
     text = _get(ui_server, "/")[2].decode("utf-8")
-    assert 'id="token-input"' not in text
-    assert 'id="token-bar"' not in text
-    assert 'id="token-save"' not in text
     assert 'id="file-list"' in text
 
     js = _get(ui_server, "/app.js")[2].decode("utf-8")
@@ -69,18 +66,14 @@ def test_index_does_not_accept_or_persist_credentials(ui_server):
     direct_calls = re.findall(r"localStorage\.(?:getItem|setItem)", js)
     assert len(direct_calls) == 6
     allowed = {
-        "agent-html-drop:annoCollapsed",
-        "agent-html-drop:filesCollapsed",
-        "agent-html-drop:tocHidden",
-        "agent-html-drop:lastFile",
-        "agent-html-drop:lastScroll",
-        "agent-html-drop:theme",
+        "html-drop:annoCollapsed",
+        "html-drop:filesCollapsed",
+        "html-drop:lastFile",
+        "html-drop:lastScroll",
+        "html-drop:theme",
     }
-    used = set(re.findall(r'"(agent-html-drop:[\w-]+)"', js))
+    used = set(re.findall(r'"(html-drop:[\w-]+)"', js))
     assert used <= allowed
-    assert "lsSetBool(token" not in js
-    assert "lsSetStr(token" not in js
-    assert "lsSetNumber(token" not in js
     assert "r.status === 401" in js
     assert "版本" in js
 
@@ -136,23 +129,39 @@ def test_search_contract(ui_server):
 
 
 def test_preview_toolbar_contract(ui_server):
-    # goal: the toolbar exposes one sharing action plus secondary controls
-    # case: preview toolbar and menu markup
-    # checks: copy is direct; annotation/theme are in More; no legacy open
+    # goal: the toolbar exposes sharing plus a direct theme switch
+    # case: preview toolbar markup
+    # checks: copy and theme are direct buttons; no menu layer remains
     html = _get(ui_server, "/")[2].decode("utf-8")
     assert 'id="preview-copy"' in html
+    assert 'id="theme-toggle"' in html
+    assert 'id="preview-more"' not in html
+    assert 'id="preview-menu"' not in html
+    assert 'id="anno-toggle"' not in html
     assert 'id="preview-open"' not in html
-    menu_start = html.index('id="preview-menu"')
-    menu_end = html.index("</div>", menu_start)
-    menu = html[menu_start:menu_end]
-    assert 'id="anno-toggle"' in menu
-    assert 'id="theme-toggle"' in menu
-    assert 'id="toc-toggle"' not in menu
-    assert html.index('id="toc-toggle"') > html.index('class="preview-actions"')
     assert 'id="anno-popover-prev"' in html
     assert 'id="anno-popover-next"' in html
     assert 'id="anno-popover-counter"' in html
     assert "window.open" not in _get(ui_server, "/app.js")[2].decode("utf-8")
+
+
+def test_login_control_contract(ui_server):
+    # goal: login is an explicit page-level control in the file panel
+    # case: management page markup and app script
+    # checks: stable ids, password dialog and a real logout call
+    html = _get(ui_server, "/")[2].decode("utf-8")
+    panel = html.split('class="panel-head"', 1)[1].split("</div>", 1)[0]
+    assert 'id="login-toggle"' in panel
+    assert 'id="login-toggle-preview"' in html
+    assert '<dialog id="login-dialog"' in html
+    assert 'id="login-password"' in html
+    assert 'id="login-submit"' in html
+    css = _get(ui_server, "/style.css")[2].decode("utf-8")
+    assert "#login-toggle-preview { display: none; }" in css
+    assert "#login-toggle-preview { display: inline-block; }" in css
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert "setLoggedIn" in js
+    assert 'method: "DELETE"' in js
 
 
 def test_layout_and_mobile_contract(ui_server):
@@ -170,23 +179,10 @@ def test_layout_and_mobile_contract(ui_server):
     assert "#files-expand { display: none !important; }" in css
     assert "body.files-collapsed .files-panel { display: none; }" in css
     assert "body.files-collapsed #files-expand { display: inline-block; }" in css
-    assert "agent-html-drop:filesCollapsed" in js
+    assert "html-drop:filesCollapsed" in js
     assert 'classList.toggle("files-collapsed", collapsed)' in js
     assert 'setAttribute("data-view", "preview")' in js
     assert 'setAttribute("data-view", "files")' in js
-
-
-def test_outline_toggle_contract(ui_server):
-    # goal: documents with an outline expose it without opening a menu
-    # case: preview toolbar and outline state
-    # checks: button is hidden without an outline and reflects visibility
-    html = _get(ui_server, "/")[2].decode("utf-8")
-    assert 'id="toc-toggle"' in html
-    assert ">大纲</button>" in html
-    js = _get(ui_server, "/app.js")[2].decode("utf-8")
-    assert "$tocToggle.hidden = !sidebar" in js
-    assert '$tocToggle.setAttribute("aria-pressed", tocHidden ? "false" : "true")' in js
-    assert '$tocToggle.title = tocHidden ? "显示大纲" : "隐藏大纲"' in js
 
 
 def test_preview_theme_contract(ui_server):
@@ -199,7 +195,7 @@ def test_preview_theme_contract(ui_server):
     assert "html{background:" in js
     assert "body{filter:invert(1) hue-rotate(180deg);}" in js
     assert "choosePreviewStyle" in js
-    assert "ahd-preview-style" in js
+    assert "html-drop-preview-style" in js
     css = _get(ui_server, "/style.css")[2].decode("utf-8")
     assert "data-backdrop" not in css
     frame_rule = re.search(r"#preview-frame\s*\{([^}]*)\}", css)
@@ -216,6 +212,6 @@ def test_keyboard_and_reading_progress_contract(ui_server):
     js = _get(ui_server, "/app.js")[2].decode("utf-8")
     assert '"PageDown"' in js or "'PageDown'" in js
     assert "scrollBy" in js
-    assert "agent-html-drop:lastFile" in js
-    assert "agent-html-drop:lastScroll" in js
+    assert "html-drop:lastFile" in js
+    assert "html-drop:lastScroll" in js
     assert "preview(hasLast ? last : files[0].name)" in js

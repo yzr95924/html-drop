@@ -1,5 +1,6 @@
 /* Management page: file list, document preview and optional annotations.
- * Uploads use the html-drop client; HTML deletion requires annotation mode.
+ * Uploads use the html-drop-client client; HTML deletion and annotation
+ * writes require the browser to log in.
  */
 (function () {
   "use strict";
@@ -25,8 +26,6 @@
   var $previewCopy = document.getElementById("preview-copy");
   var $previewFrame = document.getElementById("preview-frame");
   var $previewBack = document.getElementById("preview-back");
-  var $previewMore = document.getElementById("preview-more");
-  var $previewMenu = document.getElementById("preview-menu");
   var $toast = document.getElementById("toast");
 
   // name -> {url, title, ...} from the last /api/files response. The
@@ -47,12 +46,12 @@
   }
 
   function api(method, path) {
-    // A 401 means an old daemon still expects a token; never prompt in UI.
+    // A 401 means the annotation session is no longer valid; do not prompt here.
     var headers = { "Content-Type": "application/json" };
     return fetch(path, { method: method, headers: headers })
       .then(function (r) {
         if (r.status === 401) {
-          toast("daemon 版本不匹配，请升级 agent-html-drop", true);
+          toast("daemon 版本不匹配，请升级 html-drop-server", true);
           throw new Error("unauthorized");
         }
         if (!r.ok) {
@@ -204,7 +203,6 @@
     $previewName.textContent = name;
     $previewCopy.dataset.url = file.url || "";
     $previewCopy.disabled = !file.url;
-    setPreviewMenu(false);
 
     Array.prototype.forEach.call($fileList.children, function (item) {
       item.classList.toggle("selected", item.getAttribute("data-name") === name);
@@ -234,15 +232,6 @@
     hidePreviewPopover();
     applyAnnoSidebarVisibility();
   }
-
-  function setPreviewMenu(open) {
-    $previewMenu.hidden = !open;
-    $previewMore.setAttribute("aria-expanded", open ? "true" : "false");
-  }
-
-  $previewMore.onclick = function () {
-    setPreviewMenu($previewMenu.hidden);
-  };
 
   $previewBack.onclick = function () {
     document.body.setAttribute("data-view", "files");
@@ -278,7 +267,8 @@
         }
         loadFiles();
       } else if (r.status === 401) {
-        toast("session 已过期,请退出批注模式重新进入", true);
+        setLoggedIn(false);
+        toast("登录已过期，请重新登录", true);
       } else {
         return r.json().catch(function () {
           return {};
@@ -326,10 +316,6 @@
     activateFile(item);
   };
 
-  document.addEventListener("click", function (e) {
-    if (!$previewMenu.hidden && !e.target.closest(".menu-wrap")) setPreviewMenu(false);
-  });
-
   document.addEventListener("keydown", function (e) {
     var isEditable = e.target.closest("input,textarea,[contenteditable]");
     if (e.key === "/" && !isEditable && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -343,16 +329,15 @@
     }
   });
 
-  var mode = "read"; // "read" | "anno"
+  var loggedIn = false;
   var annoCurrentFile = null;
   var annoEntries = [];
 
   // Layout preferences only; credentials never reach storage.
-  var LS_ANNO_COLLAPSED = "agent-html-drop:annoCollapsed";
-  var LS_FILES_COLLAPSED = "agent-html-drop:filesCollapsed";
-  var LS_TOC_HIDDEN = "agent-html-drop:tocHidden";
-  var LS_LAST_FILE = "agent-html-drop:lastFile";
-  var LS_LAST_SCROLL = "agent-html-drop:lastScroll";
+  var LS_ANNO_COLLAPSED = "html-drop:annoCollapsed";
+  var LS_FILES_COLLAPSED = "html-drop:filesCollapsed";
+  var LS_LAST_FILE = "html-drop:lastFile";
+  var LS_LAST_SCROLL = "html-drop:lastScroll";
 
   function lsBool(key, dflt) {
     try {
@@ -430,7 +415,7 @@
   }
 
   // Filter body, not html, so the painted canvas stays unchanged.
-  var PREVIEW_STYLE_ID = "ahd-preview-style";
+  var PREVIEW_STYLE_ID = "html-drop-preview-style";
 
   var BODY_FILTER = "body{filter:invert(1) hue-rotate(180deg);}";
   var HTML_FILTER = "html{filter:invert(1) hue-rotate(180deg);}";
@@ -489,7 +474,7 @@
     setPreviewStyle(doc, style, recolorTarget);
   }
 
-  var LS_THEME = "agent-html-drop:theme";
+  var LS_THEME = "html-drop:theme";
   var $themeToggle = document.getElementById("theme-toggle");
 
   function currentTheme() {
@@ -522,7 +507,6 @@
 
   $themeToggle.onclick = function () {
     setTheme(currentTheme() === "dark" ? "light" : "dark", true);
-    setPreviewMenu(false);
   };
 
   if (window.matchMedia) {
@@ -540,21 +524,20 @@
   }
 
   var annoCollapsed = lsBool(LS_ANNO_COLLAPSED, true);
-  var tocHidden = lsBool(LS_TOC_HIDDEN, false);
 
-  var $annoToggle = document.getElementById("anno-toggle");
-  var $annoDialog = document.getElementById("anno-token-dialog");
-  var $annoForm = document.getElementById("anno-token-form");
-  var $annoInput = document.getElementById("anno-token-input");
-  var $annoCancel = document.getElementById("anno-token-cancel");
-  var $annoError = document.getElementById("anno-token-error");
+  var $loginToggle = document.getElementById("login-toggle");
+  var $loginTogglePreview = document.getElementById("login-toggle-preview");
+  var $loginDialog = document.getElementById("login-dialog");
+  var $loginForm = document.getElementById("login-form");
+  var $loginInput = document.getElementById("login-password");
+  var $loginCancel = document.getElementById("login-cancel");
+  var $loginError = document.getElementById("login-error");
   var $annoSidebar = document.getElementById("anno-sidebar");
   var $annoList = document.getElementById("anno-list");
   var $annoEmpty = document.getElementById("anno-empty");
   var $annoSidebarRefresh = document.getElementById("anno-sidebar-refresh");
   var $annoCollapse = document.getElementById("anno-collapse");
   var $annoOpener = document.getElementById("anno-opener");
-  var $tocToggle = document.getElementById("toc-toggle");
 
 
   function normalize(s) {
@@ -576,14 +559,14 @@
     return h;
   }
 
-  function setMode(newMode) {
-    mode = newMode;
-    document.body.classList.toggle("anno-mode", mode === "anno");
-    $annoToggle.textContent = mode === "anno" ? "退出批注" : "批注";
-    $annoToggle.setAttribute("aria-pressed", mode === "anno" ? "true" : "false");
+  function setLoggedIn(value) {
+    loggedIn = value;
+    document.body.classList.toggle("logged-in", loggedIn);
+    setLoginLabel();
     hidePreviewPopover();
-    if (mode === "anno") {
+    if (loggedIn) {
       setAnnoCollapsed(false);
+      if (annoCurrentFile) refreshAnnoList();
     } else {
       pendingQuote = null;
       hideAddFab();
@@ -593,9 +576,9 @@
     applyAnnoSidebarVisibility();
   }
 
-  // Show only for a preview with annotations, or while editing.
+  // Show only for a preview with annotations, or while logged in.
   function applyAnnoSidebarVisibility() {
-    var relevant = !!annoCurrentFile && (mode === "anno" || annoEntries.length > 0);
+    var relevant = !!annoCurrentFile && (loggedIn || annoEntries.length > 0);
     // Open panel pushes the page left so right-edge controls stay clickable.
     var wantVisible = relevant && !annoCollapsed;
     var focusWasInside = $annoSidebar.contains(document.activeElement);
@@ -607,7 +590,7 @@
       $annoSidebar.setAttribute("inert", "");
     }
     $annoOpener.hidden = !(relevant && !wantVisible);
-    $annoOpener.textContent = mode === "anno"
+    $annoOpener.textContent = loggedIn
       ? "批注" : "批注 " + annoEntries.length;
     document.body.classList.toggle("anno-sidebar-open", wantVisible);
     if (!wantVisible && focusWasInside) {
@@ -622,13 +605,21 @@
     if (!c) $annoSidebarRefresh.focus();
   }
 
-  function showAnnoError(msg) {
-    $annoError.textContent = msg;
-    $annoError.hidden = false;
+  function showLoginError(msg) {
+    $loginError.textContent = msg;
+    $loginError.hidden = false;
   }
-  function clearAnnoError() {
-    $annoError.textContent = "";
-    $annoError.hidden = true;
+  function clearLoginError() {
+    $loginError.textContent = "";
+    $loginError.hidden = true;
+  }
+  function setLoginLabel() {
+    var label = loggedIn ? "退出登录" : "登录";
+    [$loginToggle, $loginTogglePreview].forEach(function (btn) {
+      if (!btn) return;
+      btn.textContent = label;
+      btn.setAttribute("aria-pressed", loggedIn ? "true" : "false");
+    });
   }
 
 
@@ -639,57 +630,68 @@
       .catch(function () { if (onInvalid) onInvalid(); });
   }
 
-  function enterAnnoMode() {
-    setMode("anno");
-    if (annoCurrentFile) refreshAnnoList();
-  }
-
-  function openTokenDialog() {
-    clearAnnoError();
-    $annoInput.value = "";
-    if (typeof $annoDialog.showModal === "function") {
-      $annoDialog.showModal();
+  function openLoginDialog() {
+    clearLoginError();
+    $loginInput.value = "";
+    if (typeof $loginDialog.showModal === "function") {
+      $loginDialog.showModal();
     } else {
-      $annoDialog.setAttribute("open", "");
+      $loginDialog.setAttribute("open", "");
     }
-    $annoInput.focus();
+    $loginInput.focus();
   }
 
-  $annoToggle.onclick = function () {
-    setPreviewMenu(false);
-    if (mode === "anno") {
-      setMode("read");
+  function logout() {
+    fetch("/api/auth", { method: "DELETE", credentials: "include" })
+      .then(function (r) {
+        if (r.status === 204) {
+          setLoggedIn(false);
+          toast("已退出登录");
+        } else {
+          toast("退出登录失败 " + r.status, true);
+        }
+      }).catch(function () {
+        toast("网络错误，退出登录失败", true);
+      });
+  }
+
+  function onLoginToggle() {
+    if (loggedIn) {
+      logout();
       return;
     }
-    probeSession(enterAnnoMode, openTokenDialog);
-  };
+    openLoginDialog();
+  }
 
-  $annoCancel.onclick = function () { $annoDialog.close(); };
+  $loginToggle.onclick = onLoginToggle;
+  if ($loginTogglePreview) $loginTogglePreview.onclick = onLoginToggle;
 
-  $annoForm.onsubmit = function (e) {
+  $loginCancel.onclick = function () { $loginDialog.close(); };
+  $loginDialog.addEventListener("close", function () { $loginInput.value = ""; });
+
+  $loginForm.onsubmit = function (e) {
     e.preventDefault();
-    clearAnnoError();
-    var token = $annoInput.value.trim();
-    if (!token) {
-      showAnnoError("请输入管理密码");
+    clearLoginError();
+    var password = $loginInput.value.trim();
+    if (!password) {
+      showLoginError("请输入管理密码");
       return;
     }
     fetch("/api/auth", {
       method: "POST",
       credentials: "include",
-      headers: { "Authorization": "Bearer " + token },
+      headers: { "Authorization": "Bearer " + password },
     }).then(function (r) {
       if (r.status === 204) {
-        $annoDialog.close();
-        setMode("anno");
-        if (annoCurrentFile) refreshAnnoList();
+        $loginDialog.close();
+        setLoggedIn(true);
       } else if (r.status === 401) {
-        showAnnoError("管理密码错误，请联系管理员");
+        showLoginError("管理密码错误，请联系管理员");
       } else {
-        showAnnoError("server 错误 " + r.status);
+        showLoginError("server 错误 " + r.status);
       }
     }).catch(function () {
-      showAnnoError("网络错误,稍后重试");
+      showLoginError("网络错误,稍后重试");
     });
   };
 
@@ -758,7 +760,7 @@
       meta.className = "meta";
       meta.textContent = displayAuthor(e.author) + " · " + new Date(e.ts * 1000).toISOString().slice(0, 16).replace("T", " ");
       li.appendChild(meta);
-      if (mode === "anno") {
+      if (loggedIn) {
         var actions = document.createElement("div");
         actions.className = "actions";
         var delBtn = document.createElement("button");
@@ -784,7 +786,12 @@
       }
     ).then(function (r) {
       if (r.status === 200) refreshAnnoList();
-      else toast("删除失败 " + r.status, true);
+      else if (r.status === 401) {
+        setLoggedIn(false);
+        toast("登录已过期，请重新登录", true);
+      } else {
+        toast("删除失败 " + r.status, true);
+      }
     }).catch(function () {
       toast("网络错误，批注未删除", true);
     });
@@ -799,7 +806,7 @@
   // public viewer so both surfaces stay in sync.
   var _markStyleText = null;
   function ensureMarkStyle(doc) {
-    if (doc.getElementById("ahd-anno-marks")) return;
+    if (doc.getElementById("html-drop-anno-marks")) return;
     var head = doc.head || doc.documentElement;
     if (!head) return;
     if (_markStyleText === null) {
@@ -814,7 +821,7 @@
       }).catch(function () {});
     }
     var s = doc.createElement("style");
-    s.id = "ahd-anno-marks";
+    s.id = "html-drop-anno-marks";
     s.textContent = _markStyleText;
     head.appendChild(s);
   }
@@ -1056,7 +1063,6 @@
     document.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") {
         hidePreviewPopover();
-        setPreviewMenu(false);
       }
       // Alt+Left / Alt+Right → prev/next annotation without leaving
       // keyboard for users reading long docs.
@@ -1141,7 +1147,7 @@
   }
 
   function onIframeSelectionChange() {
-    if (mode !== "anno" || !annoCurrentFile) {
+    if (!loggedIn || !annoCurrentFile) {
       pendingQuote = null;
       hideAddFab();
       return;
@@ -1248,7 +1254,8 @@
         toast("批注已添加");
         refreshAnnoList();
       } else if (r.status === 401) {
-        showAddError("session 已过期,请退出批注模式重新进入");
+        setLoggedIn(false);
+        showAddError("登录已过期，请重新登录");
       } else {
         return r.json().then(function (j) {
           showAddError(j.message || ("提交失败 " + r.status));
@@ -1271,7 +1278,6 @@
     hideAddFab();
     hidePreviewPopover();
     attachSelectionListener();
-    applyTocToggle();
     applyPreviewStyle();
     refreshAnnoList();
 
@@ -1294,24 +1300,7 @@
     });
   });
 
-  // The iframe runs no scripts; the parent hides its outline sidebar.
-  function applyTocToggle() {
-    var doc = $previewFrame.contentDocument;
-    var sidebar = doc && doc.querySelector("aside.sidebar");
-    $tocToggle.hidden = !sidebar;
-    if (!sidebar) return;
-    $tocToggle.setAttribute("aria-pressed", tocHidden ? "false" : "true");
-    $tocToggle.title = tocHidden ? "显示大纲" : "隐藏大纲";
-    sidebar.style.display = tocHidden ? "none" : "";
-  }
-
-  $tocToggle.onclick = function () {
-    tocHidden = !tocHidden;
-    lsSetBool(LS_TOC_HIDDEN, tocHidden);
-    applyTocToggle();
-  };
-
   applyAnnoSidebarVisibility();
   loadFiles();
-  probeSession(enterAnnoMode, null);
+  probeSession(function () { setLoggedIn(true); }, null);
 })();

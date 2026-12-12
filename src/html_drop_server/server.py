@@ -131,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             # Don't leak internals; log to stderr; 500 to client.
             sys.stderr.write(
-                "agent-html-drop: handler error for {} {}: {!r}\n".format(method, path, exc)
+                "html-drop-server: handler error for {} {}: {!r}\n".format(method, path, exc)
             )
             self._respond(
                 500,

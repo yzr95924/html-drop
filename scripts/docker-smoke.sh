@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Container smoke test for agent-html-drop (design §15.7).
+# Container smoke test for html-drop-server.
 #
 # Requires docker. Builds (or pulls) the image and exercises:
 #   - public health / file reads
@@ -16,9 +16,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMG="${SMOKE_IMAGE:-ahd-smoke:latest}"
+IMG="${SMOKE_IMAGE:-html-drop-server-smoke:latest}"
 HOST_PORT=18765
-CID=ahd-smoke
+CID=html-drop-server-smoke
 SMOKE_PASSWORD='smoke-password-$0123456789abcdef'
 SMOKE_PASSWORD_NEW='rotated-password-$fedcba9876543210'
 BASE_URL="http://127.0.0.1:${HOST_PORT}"
@@ -49,7 +49,7 @@ start_container() {
   local password="$1"
   docker run -d --name "$CID" \
     -p "127.0.0.1:${HOST_PORT}:8765" \
-    -e "AGENT_HTML_DROP_PASSWORD=${password}" \
+    -e "HTML_DROP_PASSWORD=${password}" \
     -e "PUBLIC_BASE_URL=${BASE_URL}" \
     -e "ALLOW_INSECURE_ANNOTATIONS=1" \
     -v "${DATA_DIR}:/data" \
@@ -82,9 +82,6 @@ test "$(curl -s -o /dev/null -w '%{http_code}' \
   -H "Authorization: Bearer ${SMOKE_PASSWORD}" \
   "${BASE_URL}/api/nginx-config")" = "200"
 test "$(curl -s -o /dev/null -w '%{http_code}' \
-  "${BASE_URL}/api/nginx-config")" = "401"
-test "$(curl -s -o /dev/null -w '%{http_code}' \
-  -H "Authorization: Bearer old-config-token" \
   "${BASE_URL}/api/nginx-config")" = "401"
 
 echo ">> probing raw PUT, integrity and rollback"
@@ -119,15 +116,15 @@ curl -sf "${BASE_URL}/files/upload.html" | grep -q 'upload-v2'
 
 echo ">> probing agent client"
 printf '<html><body>client-push</body></html>' > "${WORK_DIR}/client.html"
-AGENT_HTML_DROP_URL="$BASE_URL" \
-AGENT_HTML_DROP_TOKEN="$SMOKE_PASSWORD" \
-  python3 "${ROOT}/client/html-drop.py" push "${WORK_DIR}/client.html" \
+HTML_DROP_SERVER_URL="$BASE_URL" \
+HTML_DROP_PASSWORD="$SMOKE_PASSWORD" \
+  python3 "${ROOT}/client/html-drop-client.py" push "${WORK_DIR}/client.html" \
   > "${WORK_DIR}/client.url"
 grep -q "/files/client.html" "${WORK_DIR}/client.url"
 curl -sf "${BASE_URL}/files/client.html" | grep -q 'client-push'
-if AGENT_HTML_DROP_URL="$BASE_URL" \
-   AGENT_HTML_DROP_TOKEN="$SMOKE_PASSWORD" \
-     python3 "${ROOT}/client/html-drop.py" push "${WORK_DIR}/client.html" \
+if HTML_DROP_SERVER_URL="$BASE_URL" \
+   HTML_DROP_PASSWORD="$SMOKE_PASSWORD" \
+     python3 "${ROOT}/client/html-drop-client.py" push "${WORK_DIR}/client.html" \
        --no-clobber >/dev/null 2>&1; then
   echo "client --no-clobber unexpectedly overwrote an existing file" >&2
   exit 1
@@ -180,14 +177,9 @@ test "$(curl -s -o /dev/null -w '%{http_code}' \
   "${BASE_URL}/files/delete-me.html")" = "404"
 test ! -e "${DATA_DIR}/docroot/delete-me.html.meta"
 
-echo ">> checking effective credential and persistence"
-test "$(docker exec "$CID" agent-html-drop token show)" = "$SMOKE_PASSWORD"
-if docker exec "$CID" sh -c 'grep -R -F "$AGENT_HTML_DROP_PASSWORD" /data/config' >/dev/null 2>&1; then
+echo ">> checking password persistence"
+if docker exec "$CID" sh -c 'grep -R -F "$HTML_DROP_PASSWORD" /data/config' >/dev/null 2>&1; then
   echo "password was persisted to /data/config" >&2
-  exit 1
-fi
-if docker exec "$CID" agent-html-drop token rotate >/dev/null 2>&1; then
-  echo "token rotate must be refused for an environment-managed password" >&2
   exit 1
 fi
 
@@ -218,9 +210,9 @@ if MISSING_OUTPUT="$(docker run --rm \
   -e "PUBLIC_BASE_URL=${BASE_URL}" \
   -v "${DATA_DIR}:/data" \
   "$IMG" 2>&1)"; then
-  echo "container started without AGENT_HTML_DROP_PASSWORD" >&2
+  echo "container started without HTML_DROP_PASSWORD" >&2
   exit 1
 fi
-grep -q 'AGENT_HTML_DROP_PASSWORD is required' <<<"$MISSING_OUTPUT"
+grep -q 'HTML_DROP_PASSWORD is required' <<<"$MISSING_OUTPUT"
 
 echo "SMOKE OK"

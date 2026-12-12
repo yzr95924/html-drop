@@ -5,7 +5,7 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # pytest 必须能看到 src/ 与 tests/,这样不需要 venv 里的 .pth 也能 import
-# agent_html_drop 与 tests.conftest。
+# html_drop_server 与 tests.conftest。
 pythonpath = ["src", "tests"]
 addopts = "-ra"
 markers = [

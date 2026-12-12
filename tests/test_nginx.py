@@ -1,7 +1,7 @@
 """Tests for the minimal nginx reverse-proxy template."""
 import os
 
-from agent_html_drop import nginx_config
+from html_drop_server import nginx_config
 
 
 MAX_FILE_SIZE = 52428800

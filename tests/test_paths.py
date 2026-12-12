@@ -1,7 +1,7 @@
 """Tests for XDG path resolution."""
 import pytest
 
-from agent_html_drop.paths import config_dir, config_file, nginx_example_file
+from html_drop_server.paths import config_dir, config_file, nginx_example_file
 
 pytestmark = pytest.mark.no_isolation
 
@@ -11,11 +11,11 @@ def test_config_dir_honors_xdg_then_home_default(monkeypatch, tmp_path):
     # case: XDG_CONFIG_HOME set, then unset
     # checks: both resolve to the expected directory
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert config_dir() == tmp_path / "agent-html-drop"
+    assert config_dir() == tmp_path / "html-drop-server"
 
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
-    assert config_dir() == tmp_path / ".config" / "agent-html-drop"
+    assert config_dir() == tmp_path / ".config" / "html-drop-server"
 
 
 def test_derived_files_do_not_create_directories(monkeypatch, tmp_path):
@@ -23,9 +23,9 @@ def test_derived_files_do_not_create_directories(monkeypatch, tmp_path):
     # case: derive config and nginx paths
     # checks: expected locations without filesystem side effects
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert config_file() == tmp_path / "agent-html-drop" / "config.toml"
+    assert config_file() == tmp_path / "html-drop-server" / "config.toml"
     assert (
         nginx_example_file()
-        == tmp_path / "agent-html-drop" / "nginx.conf.example"
+        == tmp_path / "html-drop-server" / "nginx.conf.example"
     )
-    assert not (tmp_path / "agent-html-drop").exists()
+    assert not (tmp_path / "html-drop-server").exists()

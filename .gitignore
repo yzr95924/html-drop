@@ -217,13 +217,13 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# docker-compose persistent volumes live in ./data/ (config.toml + bearer
-# token 0600, docroot HTML + annotations). This is runtime state, not
-# source — recreate with `docker compose up -d` or migrate from another
-# host via `scp` (see README §Docker).
+# docker-compose persistent volumes live in ./data/ (config.toml 0600,
+# docroot HTML + annotations). This is runtime state, not source; recreate
+# with `docker compose up -d` or migrate from another host via `scp`
+# (see README Docker section).
 /data/
 
 # `scripts/docker-save.sh` builds the image and writes a portable tarball
 # here. It's a build artifact — load on the target host with
-# `docker load -i agent-html-drop.tar.gz`.
-/agent-html-drop.tar.gz
+# `docker load -i html-drop-server.tar.gz`.
+/html-drop-server.tar.gz

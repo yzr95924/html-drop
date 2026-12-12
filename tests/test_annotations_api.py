@@ -7,18 +7,18 @@ from pathlib import Path
 
 import pytest
 
-from agent_html_drop.api import register_routes
-from agent_html_drop.config import Config
-from agent_html_drop.server import make_server, routes
-from agent_html_drop.storage import annotations as anno_store
+from html_drop_server.api import register_routes
+from html_drop_server.config import Config
+from html_drop_server.server import make_server, routes
+from html_drop_server.storage import annotations as anno_store
 
 
 @pytest.fixture
 def cfg_factory(tmp_path):
     """Factory that builds a Config with tmp paths."""
-    from agent_html_drop import _legacy_storage as storage
+    from html_drop_server import _legacy_storage as storage
 
-    def _make(docroot_files=None, token="test-token-abc"):
+    def _make(docroot_files=None, password="test-password-abc"):
         docroot = tmp_path / "docroot"
         docroot.mkdir(exist_ok=True)
         if docroot_files:
@@ -35,9 +35,8 @@ def cfg_factory(tmp_path):
             docroot=str(docroot),
             public_base_url="https://notes.example.com",
             max_file_size=50 * 1024 * 1024,
-            token=token,
+            password=password,
             extra_top={},
-            extra_auth={},
         )
         return cfg
 
@@ -83,7 +82,7 @@ def test_insecure_mode_auth_sets_cookie_without_secure(http_server_insecure):
     host, port = srv.server_address
     conn, response = _post(
         host, port, "/api/auth",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 204
@@ -98,12 +97,12 @@ def test_insecure_mode_auth_sets_cookie_without_secure(http_server_insecure):
 
 def test_insecure_mode_post_annotation_with_http_origin_succeeds(http_server_insecure):
     """Insecure mode: http Origin + matching Host:port → annotation created."""
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME
     srv, cfg = http_server_insecure
     host, port = srv.server_address
     conn, response = _post(
         host, port, "/api/auth",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         sc = response.getheader("Set-Cookie")
@@ -153,7 +152,7 @@ def _delete(host, port, path, headers=None):
     return conn, conn.getresponse()
 
 
-def test_auth_correct_token_sets_cookie(http_server):
+def test_auth_correct_password_sets_cookie(http_server):
     # goal: the management password exchanges for a browser session
     # case: POST /api/auth carries the effective Bearer credential
     # checks: cookie attributes are correct and the password is not exposed
@@ -163,7 +162,7 @@ def test_auth_correct_token_sets_cookie(http_server):
         host,
         port,
         "/api/auth",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 204
@@ -174,13 +173,14 @@ def test_auth_correct_token_sets_cookie(http_server):
         assert "Secure" in set_cookie
         assert "SameSite=Lax" in set_cookie
         assert "Max-Age=1800" in set_cookie
-        assert cfg.token not in set_cookie
+        assert cfg.password not in set_cookie
+        assert response.getheader("Cache-Control") == "no-store"
     finally:
         response.read()
         conn.close()
 
 
-def test_auth_wrong_token_returns_401(http_server):
+def test_auth_wrong_password_returns_401(http_server):
     srv, _ = http_server
     host, port = srv.server_address
     conn, response = _post(
@@ -206,9 +206,9 @@ def test_auth_missing_header_returns_401(http_server):
 
 def test_get_api_auth_reports_session_status(http_server):
     """GET /api/auth: 204 with a valid cookie, 401 without — lets the UI
-    skip the token dialog after a refresh (the HttpOnly cookie is
+    skip the password dialog after a refresh (the HttpOnly cookie is
     JS-unreadable, so it must ask the server)."""
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME
 
     srv, cfg = http_server
     host, port = srv.server_address
@@ -217,13 +217,14 @@ def test_get_api_auth_reports_session_status(http_server):
     conn, response = _get(host, port, "/api/auth")
     try:
         assert response.status == 401
+        assert response.getheader("Cache-Control") == "no-store"
     finally:
         response.read()
         conn.close()
 
     # Obtain a cookie via POST /api/auth.
     conn, response = _post(
-        host, port, "/api/auth", headers={"Authorization": "Bearer " + cfg.token}
+        host, port, "/api/auth", headers={"Authorization": "Bearer " + cfg.password}
     )
     try:
         cookie = SimpleCookie()
@@ -242,6 +243,52 @@ def test_get_api_auth_reports_session_status(http_server):
     )
     try:
         assert response.status == 204
+        assert response.getheader("Set-Cookie") is None
+        assert response.getheader("Cache-Control") == "no-store"
+    finally:
+        response.read()
+        conn.close()
+
+
+def test_delete_api_auth_clears_session_cookie(http_server):
+    """DELETE /api/auth expires the cookie so the UI can really log out."""
+    srv, _ = http_server
+    host, port = srv.server_address
+
+    conn, response = _delete(
+        host,
+        port,
+        "/api/auth",
+        headers={"Origin": "https://notes.example.com", "Host": "notes.example.com"},
+    )
+    try:
+        assert response.status == 204
+        set_cookie = response.getheader("Set-Cookie")
+        assert set_cookie is not None
+        assert "anno_session=" in set_cookie
+        assert "HttpOnly" in set_cookie
+        assert "Secure" in set_cookie
+        assert "Max-Age=0" in set_cookie
+        assert response.getheader("Cache-Control") == "no-store"
+    finally:
+        response.read()
+        conn.close()
+
+
+def test_delete_api_auth_rejects_cross_origin(http_server):
+    # goal: a third-party page must not be able to force a logout
+    # case: DELETE /api/auth with a foreign Origin
+    # checks: rejected with 403 and no Set-Cookie
+    srv, _ = http_server
+    host, port = srv.server_address
+    conn, response = _delete(
+        host,
+        port,
+        "/api/auth",
+        headers={"Origin": "https://evil.example.com", "Host": "notes.example.com"},
+    )
+    try:
+        assert response.status == 403
         assert response.getheader("Set-Cookie") is None
     finally:
         response.read()
@@ -262,7 +309,7 @@ def test_list_files_includes_annotation_count_zero(http_server):
 
 def test_list_files_includes_annotation_count_nonzero(http_server):
     """Mutate docroot after server start, then re-fetch /api/files."""
-    from agent_html_drop.storage import annotations as anno_store
+    from html_drop_server.storage import annotations as anno_store
 
     srv, cfg = http_server
     anno_store.add(
@@ -328,7 +375,7 @@ def test_post_annotation_without_cookie_returns_401(http_server):
 
 def test_post_annotation_with_cookie_and_origin_creates(http_server):
     """End-to-end: get a cookie via /api/auth, then POST annotation."""
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME
     srv, cfg = http_server
     host, port = srv.server_address
     # Step 1: get cookie.
@@ -336,7 +383,7 @@ def test_post_annotation_with_cookie_and_origin_creates(http_server):
         host,
         port,
         "/api/auth",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 204
@@ -372,14 +419,14 @@ def test_post_annotation_with_cookie_and_origin_creates(http_server):
 
 
 def test_post_annotation_with_wrong_origin_returns_403(http_server):
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME
     srv, cfg = http_server
     host, port = srv.server_address
     conn, response = _post(
         host,
         port,
         "/api/auth",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         sc = response.getheader("Set-Cookie")
@@ -414,8 +461,8 @@ def test_patch_annotation_with_valid_cookie_updates_comment(http_server):
     docroot = Path(cfg.docroot)
     entry = anno_store.add(docroot, "design.html", "q", "old")
 
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
-    cookie_value = sign_cookie(cfg.token)
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    cookie_value = sign_cookie(cfg.password)
 
     host, port = srv.server_address
     response = _patch(
@@ -450,8 +497,8 @@ def test_patch_legacy_author_after_password_rotation(http_server):
     doc["annotations"][0]["author"] = "tk_1234abcd"
     meta.write_text(json.dumps(doc), encoding="utf-8")
 
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
-    cookie_value = sign_cookie(cfg.token)
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    cookie_value = sign_cookie(cfg.password)
 
     host, port = srv.server_address
     response = _patch(
@@ -480,8 +527,8 @@ def test_delete_annotation_with_cookie_succeeds(http_server):
     docroot = Path(cfg.docroot)
     entry = anno_store.add(docroot, "design.html", "q", "c")
 
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
-    cookie_value = sign_cookie(cfg.token)
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    cookie_value = sign_cookie(cfg.password)
 
     host, port = srv.server_address
     conn = http.client.HTTPConnection(host, port, timeout=2)
@@ -517,7 +564,7 @@ def test_delete_annotation_with_bearer_succeeds(http_server):
     conn, response = _delete(
         host, port,
         "/api/files/design.html/annotations/" + entry["id"],
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 200
@@ -536,7 +583,7 @@ def test_delete_annotation_with_bearer_missing_id_returns_404(http_server):
     conn, response = _delete(
         host, port,
         "/api/files/design.html/annotations/NOPE",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 404
@@ -562,7 +609,7 @@ def test_delete_annotation_without_auth_returns_401(http_server):
 
 def test_post_annotation_with_json_null_returns_400(http_server):
     """POST with body `null` → 400 invalid_args (must be JSON object)."""
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME
     srv, cfg = http_server
     host, port = srv.server_address
     # Step 1: get cookie.
@@ -570,7 +617,7 @@ def test_post_annotation_with_json_null_returns_400(http_server):
         host,
         port,
         "/api/auth",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 204
@@ -605,7 +652,7 @@ def test_post_annotation_with_json_null_returns_400(http_server):
 
 def test_post_annotation_with_json_array_returns_400(http_server):
     """POST with body `[1,2,3]` → 400 invalid_args (must be JSON object)."""
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME
     srv, cfg = http_server
     host, port = srv.server_address
     # Step 1: get cookie.
@@ -613,7 +660,7 @@ def test_post_annotation_with_json_array_returns_400(http_server):
         host,
         port,
         "/api/auth",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 204
@@ -648,11 +695,11 @@ def test_post_annotation_with_json_array_returns_400(http_server):
 
 def test_patch_annotation_with_json_string_returns_400(http_server):
     """PATCH with body `"a string"` → 400 invalid_args (must be JSON object)."""
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME, sign_cookie
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
     entry = anno_store.add(docroot, "design.html", "q", "old")
-    cookie_value = sign_cookie(cfg.token)
+    cookie_value = sign_cookie(cfg.password)
 
     host, port = srv.server_address
     response = _patch(
@@ -688,8 +735,8 @@ def test_delete_file_with_cookie_deletes_html_and_cascades_meta(http_server):
     anno_store.add(docroot, "design.html", "q", "c")
     assert (docroot / "design.html.meta").exists()
 
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
-    cookie_value = sign_cookie(cfg.token)
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    cookie_value = sign_cookie(cfg.password)
     host, port = srv.server_address
     conn, response = _delete(
         host, port, "/api/files/design.html",
@@ -769,7 +816,7 @@ def test_delete_file_reports_annotation_cleanup_failure(http_server, monkeypatch
     host, port = srv.server_address
     conn, response = _delete(
         host, port, "/api/files/design.html",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 500
@@ -795,8 +842,8 @@ def test_delete_annotation_without_cookie_or_bearer_returns_401(http_server):
 def test_delete_file_with_cookie_wrong_origin_returns_403(http_server):
     srv, cfg = http_server
     docroot = Path(cfg.docroot)
-    from agent_html_drop.auth_anno import ANNO_COOKIE_NAME, sign_cookie
-    cookie_value = sign_cookie(cfg.token)
+    from html_drop_server.auth_anno import ANNO_COOKIE_NAME, sign_cookie
+    cookie_value = sign_cookie(cfg.password)
     host, port = srv.server_address
     conn, response = _delete(
         host, port, "/api/files/design.html",
@@ -823,7 +870,7 @@ def test_delete_file_with_bearer_still_works_and_cascades(http_server):
     host, port = srv.server_address
     conn, response = _delete(
         host, port, "/api/files/design.html",
-        headers={"Authorization": "Bearer " + cfg.token},
+        headers={"Authorization": "Bearer " + cfg.password},
     )
     try:
         assert response.status == 200

@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from agent_html_drop import ui as ui_mod
+from html_drop_server import ui as ui_mod
 
 
 NODE = shutil.which("node")
@@ -27,15 +27,15 @@ def _call(fn, **overrides):
     }
     opts.update(overrides)
     code = (
-        "var m = require(process.env.AHD_BACKDROP);"
+        "var m = require(process.env.HTML_DROP_BACKDROP);"
         "process.stdout.write(JSON.stringify("
-        "m[process.env.AHD_FN](JSON.parse(process.env.AHD_OPTS))));"
+        "m[process.env.HTML_DROP_FN](JSON.parse(process.env.HTML_DROP_OPTS))));"
     )
     env = dict(
         os.environ,
-        AHD_BACKDROP=SCRIPT,
-        AHD_OPTS=json.dumps(opts),
-        AHD_FN=fn,
+        HTML_DROP_BACKDROP=SCRIPT,
+        HTML_DROP_OPTS=json.dumps(opts),
+        HTML_DROP_FN=fn,
     )
     result = subprocess.run(
         [NODE, "-e", code], capture_output=True, text=True, env=env, timeout=10

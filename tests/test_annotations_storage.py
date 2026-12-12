@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_html_drop.storage.annotations import (
+from html_drop_server.storage.annotations import (
     ANNO_AUTHOR,
     AnnotationStorageError,
     add,

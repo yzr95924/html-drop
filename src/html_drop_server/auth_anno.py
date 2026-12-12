@@ -14,27 +14,27 @@ def _sign(secret: bytes, payload: str) -> str:
     return hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def _secret(token: str) -> bytes:
-    return hashlib.sha256(b"anno-cookie-v1|" + token.encode("utf-8")).digest()
+def _secret(password: str) -> bytes:
+    return hashlib.sha256(b"anno-cookie-v1|" + password.encode("utf-8")).digest()
 
 
-def sign_cookie(token: str, max_age: int = ANNO_COOKIE_MAX_AGE) -> str:
-    """Return a signed, opaque session cookie for ``token``.
+def sign_cookie(password: str, max_age: int = ANNO_COOKIE_MAX_AGE) -> str:
+    """Return a signed, opaque session cookie for ``password``.
 
-    The cookie carries a random nonce and expiry, never the credential. The
-    signing key is derived from the currently effective daemon credential, so
+    The cookie carries a random nonce and expiry, never the password. The
+    signing key is derived from the currently effective daemon password, so
     changing the password invalidates every existing session.
     """
-    if not token:
-        raise ValueError("token must be a non-empty string")
+    if not password:
+        raise ValueError("password must be a non-empty string")
     expires = int(time.time()) + max_age
     payload = "{}|{}".format(secrets.token_urlsafe(16), expires)
-    return "{}|{}".format(payload, _sign(_secret(token), payload))
+    return "{}|{}".format(payload, _sign(_secret(password), payload))
 
 
-def verify_cookie(value: str, expected_token: str) -> Optional[str]:
-    """Return ``expected_token`` when ``value`` is an unexpired valid cookie."""
-    if not value or not expected_token:
+def verify_cookie(value: str, expected_password: str) -> Optional[str]:
+    """Return ``expected_password`` when ``value`` is an unexpired valid cookie."""
+    if not value or not expected_password:
         return None
     parts = value.split("|")
     if len(parts) != 3:
@@ -46,10 +46,10 @@ def verify_cookie(value: str, expected_token: str) -> Optional[str]:
         return None
     if expires <= int(time.time()):
         return None
-    expected = _sign(_secret(expected_token), "{}|{}".format(nonce, expires_s))
+    expected = _sign(_secret(expected_password), "{}|{}".format(nonce, expires_s))
     if not hmac.compare_digest(signature, expected):
         return None
-    return expected_token
+    return expected_password
 
 
 def csrf_check(
@@ -57,7 +57,7 @@ def csrf_check(
     origin_header: Optional[str],
     allow_insecure: bool = False,
 ) -> bool:
-    """Same-origin Origin check for annotation writes (design §8).
+    """Same-origin Origin check for annotation writes.
 
     Returns True when Origin is absent (non-browser / same-origin GET
     navigation) or it matches the request Host. HTTPS origins are always

@@ -1,4 +1,4 @@
-# agent-html-drop — local/LAN demo profile.
+# html-drop-server — local/LAN demo profile.
 #
 # WARNING: plain HTTP, exposed on 0.0.0.0, and no TLS terminator. The
 # management password and annotation cookie travel unencrypted. Use only on
@@ -8,15 +8,15 @@
 #   docker compose -f docker-compose.demo.yaml up -d --build
 #
 # Required .env value:
-#   AGENT_HTML_DROP_PASSWORD=<non-empty printable ASCII, no spaces>
-name: agent-html-drop-demo
+#   HTML_DROP_PASSWORD=<non-empty printable ASCII, no spaces>
+name: html-drop-server-demo
 
 services:
-  agent-html-drop:
+  html-drop-server:
     build: .
     restart: unless-stopped
     environment:
-      AGENT_HTML_DROP_PASSWORD: "${AGENT_HTML_DROP_PASSWORD:?set AGENT_HTML_DROP_PASSWORD in .env}"
+      HTML_DROP_PASSWORD: "${HTML_DROP_PASSWORD:?set HTML_DROP_PASSWORD in .env}"
       # Set PUBLIC_BASE_URL to http://<LAN-IP>:<port> when other devices
       # should receive correct copy-link URLs.
       PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:8765}"
@@ -25,7 +25,7 @@ services:
       # Demo convenience: 30-day session survives browser restarts.
       ANNO_SESSION_MAX_AGE: "2592000"
     ports:
-      - "${AGENT_HTML_DROP_PORT:-8765}:8765"
+      - "${HTML_DROP_PORT:-8765}:8765"
     volumes:
       - ./data/docroot:/data/docroot
       - ./data/config:/data/config

@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from agent_html_drop.auth_anno import (
+from html_drop_server.auth_anno import (
     ANNO_COOKIE_MAX_AGE,
     ANNO_COOKIE_NAME,
     cookie_set_header,
@@ -16,27 +16,27 @@ from agent_html_drop.auth_anno import (
 def test_session_cookie_is_opaque_and_roundtrips():
     # goal: the browser never receives the management credential
     # case: sign then verify with the same credential
-    # checks: three opaque parts, no token text, valid verification
-    cookie = sign_cookie("tok-abc", max_age=60)
+    # checks: three opaque parts, no password text, valid verification
+    cookie = sign_cookie("pw-abc", max_age=60)
     parts = cookie.split("|")
     assert len(parts) == 3
-    assert "tok-abc" not in cookie
-    assert verify_cookie(cookie, "tok-abc") == "tok-abc"
+    assert "pw-abc" not in cookie
+    assert verify_cookie(cookie, "pw-abc") == "pw-abc"
 
 
 def test_session_cookie_rejects_expiry_tampering_and_rotation():
     # goal: sessions expire and cannot survive forgery or a password change
     # case: expired, modified, other-password and malformed cookies
     # checks: verification returns None for every case
-    expired = sign_cookie("tok-abc", max_age=1)
+    expired = sign_cookie("pw-abc", max_age=1)
     time.sleep(1.2)
-    assert verify_cookie(expired, "tok-abc") is None
+    assert verify_cookie(expired, "pw-abc") is None
 
-    valid = sign_cookie("tok-abc")
-    assert verify_cookie(valid[:-2] + "AA", "tok-abc") is None
+    valid = sign_cookie("pw-abc")
+    assert verify_cookie(valid[:-2] + "AA", "pw-abc") is None
     assert verify_cookie(valid, "new-password") is None
-    assert verify_cookie("not-a-cookie", "tok-abc") is None
-    assert verify_cookie("", "tok-abc") is None
+    assert verify_cookie("not-a-cookie", "pw-abc") is None
+    assert verify_cookie("", "pw-abc") is None
     assert verify_cookie("nonce|9999999999|signature", "") is None
 
 

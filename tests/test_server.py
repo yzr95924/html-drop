@@ -9,8 +9,8 @@ import time
 
 import pytest
 
-from agent_html_drop import server as srv_mod
-from agent_html_drop.server import (
+from html_drop_server import server as srv_mod
+from html_drop_server.server import (
     BodyTooLarge,
     Handler,
     make_server,
@@ -190,7 +190,7 @@ def test_sigterm_exits_subprocess_within_grace():
     script = (
         "import sys\n"
         "sys.path.insert(0, {src!r})\n"
-        "from agent_html_drop import server as srv\n"
+        "from html_drop_server import server as srv\n"
         "srv.register('GET', r'^/ping$', lambda req, p, body: (200, b'pong', {{}}))\n"
         "httpd = srv.make_server('127.0.0.1', 0, quiet=True)\n"
         "srv.install_signal_shutdown(httpd, grace_seconds=2)\n"

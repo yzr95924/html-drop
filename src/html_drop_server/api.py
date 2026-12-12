@@ -1,28 +1,29 @@
-"""JSON API and public-file routes (design §7.3 / §8 / §15.3.1)."""
+"""JSON API and public-file routes."""
 import json
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any, Dict, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from agent_html_drop import nginx_config as nginx_mod
-from agent_html_drop import server as srv
-from agent_html_drop import _legacy_storage as storage
-from agent_html_drop.auth import check_bearer
-from agent_html_drop.auth_anno import (
+from html_drop_server import nginx_config as nginx_mod
+from html_drop_server import server as srv
+from html_drop_server import _legacy_storage as storage
+from html_drop_server.auth import check_bearer
+from html_drop_server.auth_anno import (
     ANNO_COOKIE_NAME,
     cookie_set_header,
     csrf_check,
     sign_cookie,
     verify_cookie,
 )
-from agent_html_drop.config import Config
-from agent_html_drop.storage import annotations as anno_store
+from html_drop_server.config import Config
+from html_drop_server.storage import annotations as anno_store
 
 from ._version import VERSION
 
 
 JSON = {"Content-Type": "application/json"}
+JSON_NO_STORE = {"Content-Type": "application/json", "Cache-Control": "no-store"}
 TEXT = {"Content-Type": "text/plain; charset=utf-8"}
 
 # Uniform 404 for the public /files/<name> route — missing / invalid name /
@@ -38,9 +39,9 @@ def _unauthorized() -> Tuple[int, bytes, Dict[str, str]]:
     )
 
 
-def _require_bearer(req, cfg: Config):
+def _require_password(req, cfg: Config):
     """Return None on success, or an error response tuple."""
-    if not check_bearer(req.headers.get("Authorization"), cfg.token):
+    if not check_bearer(req.headers.get("Authorization"), cfg.password):
         return _unauthorized()
     return None
 
@@ -89,7 +90,7 @@ def _has_anno_session(req, cfg: Config) -> bool:
     except Exception:
         return False
     morsel = cookie.get(ANNO_COOKIE_NAME)
-    return bool(morsel and verify_cookie(morsel.value, cfg.token))
+    return bool(morsel and verify_cookie(morsel.value, cfg.password))
 
 
 def _parse_json_object(body: bytes):
@@ -202,8 +203,8 @@ def _make_delete_annotation(cfg: Config):
         if not _validate_anno_name(name):
             return (400, _err("invalid_name", "name failed validation"), JSON)
         docroot = Path(cfg.docroot)
-        bearer = check_bearer(req.headers.get("Authorization"), cfg.token)
-        if not bearer:
+        authorized = check_bearer(req.headers.get("Authorization"), cfg.password)
+        if not authorized:
             err = _anno_write_error(req, cfg)
             if err:
                 return err
@@ -215,6 +216,7 @@ def _make_delete_annotation(cfg: Config):
             return (404, _err("not_found", "annotation not found"), JSON)
         return (200, json.dumps({"deleted": True}).encode("utf-8"), JSON)
     return handler
+
 
 def _make_list_files(cfg: Config):
     def handler(req, params, body):
@@ -239,9 +241,9 @@ def _make_auth(cfg: Config):
     max_age = cfg.anno_session_max_age
 
     def handler(req, params, body):
-        if not check_bearer(req.headers.get("Authorization"), cfg.token):
+        if not check_bearer(req.headers.get("Authorization"), cfg.password):
             return _unauthorized()
-        cookie_value = sign_cookie(cfg.token, max_age=max_age)
+        cookie_value = sign_cookie(cfg.password, max_age=max_age)
         return (
             204,
             b"",
@@ -250,7 +252,8 @@ def _make_auth(cfg: Config):
                     cookie_value,
                     max_age,
                     secure=not cfg.allow_insecure_annotations,
-                )
+                ),
+                "Cache-Control": "no-store",
             },
         )
     return handler
@@ -261,15 +264,40 @@ def _make_auth_status(cfg: Config):
 
     def handler(req, params, body):
         if _has_anno_session(req, cfg):
-            return (204, b"", {})
-        return (401, _err("unauthorized", "no valid anno session"), JSON)
+            return (204, b"", {"Cache-Control": "no-store"})
+        return (401, _err("unauthorized", "no valid anno session"), JSON_NO_STORE)
+    return handler
+
+
+def _make_logout(cfg: Config):
+    """DELETE /api/auth — clear the session cookie (same-origin only)."""
+
+    def handler(req, params, body):
+        if not csrf_check(
+            req.headers.get("Host", ""),
+            req.headers.get("Origin"),
+            allow_insecure=cfg.allow_insecure_annotations,
+        ):
+            return (403, _err("csrf", "origin mismatch"), JSON)
+        return (
+            204,
+            b"",
+            {
+                "Set-Cookie": cookie_set_header(
+                    "",
+                    0,
+                    secure=not cfg.allow_insecure_annotations,
+                ),
+                "Cache-Control": "no-store",
+            },
+        )
     return handler
 
 
 def _make_delete_file(cfg: Config):
     def handler(req, params, body):
-        bearer_err = _require_bearer(req, cfg)
-        if bearer_err is not None:
+        auth_error = _require_password(req, cfg)
+        if auth_error is not None:
             err = _anno_write_error(req, cfg)
             if err:
                 return err
@@ -299,7 +327,7 @@ def _make_delete_file(cfg: Config):
 
 def _make_nginx_config(cfg: Config):
     def handler(req, params, body):
-        err = _require_bearer(req, cfg)
+        err = _require_password(req, cfg)
         if err:
             return err
         text = nginx_mod.render(
@@ -379,7 +407,7 @@ def _make_get_file(cfg: Config):
 
 
 def _make_put_file(cfg: Config):
-    """Bearer-only streaming upload; ``?force=true`` overwrites in place.
+    """Password-protected streaming upload; ``?force=true`` overwrites in place.
 
     Content-Length is required (no chunked support), Content-SHA256 is an
     optional integrity check, and success returns ``{name, url, size,
@@ -395,7 +423,7 @@ def _make_put_file(cfg: Config):
             return (400, _err("invalid_name",
                               "name failed validation"), JSON)
 
-        if not check_bearer(req.headers.get("Authorization"), cfg.token):
+        if not check_bearer(req.headers.get("Authorization"), cfg.password):
             return _unauthorized()
 
         # Chunked framing is not parsed; every upload declares its length.
@@ -465,6 +493,7 @@ def register_routes(cfg: Config) -> None:
     srv.register("GET", r"^/api/health$", _make_health(cfg))
     srv.register("POST", r"^/api/auth$", _make_auth(cfg))
     srv.register("GET", r"^/api/auth$", _make_auth_status(cfg))
+    srv.register("DELETE", r"^/api/auth$", _make_logout(cfg))
     srv.register("GET",
                  r"^/api/files/(?P<name>[^/]+)/annotations$",
                  _make_get_annotations(cfg))

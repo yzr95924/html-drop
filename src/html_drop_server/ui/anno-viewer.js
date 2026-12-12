@@ -11,7 +11,7 @@
   if (!m) return;
   var fileName = decodeURIComponent(m[1]);
 
-  var LS_COLLAPSED = "agent-html-drop:pubAnnoCollapsed";
+  var LS_COLLAPSED = "html-drop:pubAnnoCollapsed";
   function lsBool(key, dflt) {
     try { var v = localStorage.getItem(key); return v === null ? dflt : v === "1"; }
     catch (e) { return dflt; }
