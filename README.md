@@ -51,7 +51,7 @@ docker compose up -d
 docker compose exec html-drop-server html-drop-server nginx-config
 ```
 
-把输出中的 `limit_req_zone` 放进 nginx 的 `http` 块。把 `location` 块放进对应的 HTTPS server block。执行 `nginx -t` 后 reload。
+把输出整段贴进对应的 HTTPS server block。执行 `nginx -t` 后 reload。
 
 `.env` 不要提交到 Git。密码只使用可打印 ASCII 字符，且不能含空格；密码含单引号时，改用随机十六进制密码。
 

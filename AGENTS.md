@@ -89,7 +89,7 @@ src/
     ├── ui.py                  ui/{index.html,style.css,app.js} 静态路由
     ├── _compat.py             TOML loader (stdlib tomllib) + 手写 dumper
     ├── assets/
-    │   └── nginx.conf.template  nginx 反代片段(含 /api/auth limit_req + client_max_body_size)
+    │   └── nginx.conf.template  nginx 反代片段(含 client_max_body_size)
     └── ui/                    管理页静态资源 (vanilla JS;登录态 + 批注状态机 + iframe <mark> 注入 + 选区→批注提交)
 
 client/

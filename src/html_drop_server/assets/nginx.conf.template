@@ -7,33 +7,12 @@
 # daemon port:     {{PORT}}
 # public_base_url: {{PUBLIC_BASE_URL}}   (informational)
 #
-# Placement:
-#   - `limit_req_zone` goes in the `http {}` context (outside any server).
-#   - The `location` blocks go in your HTTPS server block for this domain
-#     (the one that already terminates TLS for it).
+# Placement: paste the `location` block into your HTTPS server block for this
+# domain (the one that already terminates TLS for it).
 
-# Rate-limit /api/auth and annotation write routes to deter password
-# guessing. Belongs in the http context, outside server.
-limit_req_zone $binary_remote_addr zone=auth:10m rate=10r/s;
-
-# Annotation auth + write routes — rate-limited to slow scripted guessing.
-location = /api/auth {
-    limit_req zone=auth burst=20 nodelay;
-    proxy_pass http://127.0.0.1:{{PORT}};
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-}
-
-location ~ ^/api/files/[^/]+/annotations {
-    limit_req zone=auth burst=20 nodelay;
-    proxy_pass http://127.0.0.1:{{PORT}};
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-}
-
-# Everything else — management page /, JSON API /api/*, public files /files/*
-# — is served by the daemon. /files/* included: the daemon streams the HTML
-# itself; nginx never reads the docroot.
+# Everything — management page /, JSON API /api/*, public files /files/* — is
+# served by the daemon. /files/* included: the daemon streams the HTML itself;
+# nginx never reads the docroot.
 location / {
     # Must match the daemon's max_file_size. nginx defaults to 1m, which
     # would 413 larger uploads at the edge before they reach the daemon.

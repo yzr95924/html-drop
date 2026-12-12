@@ -229,11 +229,11 @@ def test_nginx_config_prints_to_stdout(paths_):
     r = invoke(["nginx-config"])
     assert r.exit_code == 0
     text = r.stdout
-    # Minimal reverse-proxy snippet: locations + limit_req_zone,
+    # Minimal reverse-proxy snippet: one catch-all location,
     # no server{} wrapper, no ssl, no docroot alias.
     assert "client_max_body_size" in text
     assert "proxy_pass http://127.0.0.1" in text
-    assert "limit_req_zone" in text
+    assert "limit_req" not in text
     assert "server {" not in text
     assert "listen 443 ssl" not in text
     assert "{{" not in text  # all placeholders replaced

@@ -39,16 +39,15 @@ def test_render_is_a_minimal_proxy_with_upload_cap():
         assert marker not in out
 
 
-def test_render_limits_auth_and_annotation_writes():
-    # goal: password and annotation write paths are rate-limited at the edge
-    # case: rendered auth and annotation locations
-    # checks: shared auth zone and both locations are present
+def test_render_has_no_rate_limit():
+    # goal: the edge only proxies; login attempts are not rate-limited
+    # case: rendered snippet
+    # checks: no limit_req directives and no per-route locations
     out = _render()
-    assert "limit_req_zone" in out
-    assert "rate=10r/s" in out
-    auth_block = out.split("location = /api/auth", 1)[1].split("}", 1)[0]
-    assert "limit_req zone=auth" in auth_block
-    assert "location ~ ^/api/files/[^/]+/annotations" in out
+    assert "limit_req" not in out
+    assert "location =" not in out
+    assert "location ~" not in out
+    assert "location / {" in out
 
 
 def test_render_to_writes_private_file_atomically(tmp_path):

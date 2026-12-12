@@ -12,7 +12,7 @@
 #
 # Usage:
 #   bash scripts/docker-save.sh                                 # → html-drop-server.tar.gz
-#   IMG=html-drop-server:0.6.0 OUT=/tmp/x.tar.gz bash scripts/docker-save.sh
+#   IMG=html-drop-server:0.6.1 OUT=/tmp/x.tar.gz bash scripts/docker-save.sh
 #
 # Then on the target host:
 #   docker load -i html-drop-server.tar.gz                      # → html-drop-server:latest
