@@ -1,2 +1,2 @@
 """Version string for /api/health and CLI --version."""
-VERSION = "0.6.2"
+VERSION = "0.6.3"

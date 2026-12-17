@@ -208,20 +208,34 @@ body.files-collapsed #files-expand { display: inline-block; }
 
 .file-copy { min-width: 0; }
 
-.file-name,
-.file-meta {
+.file-name {
   display: block;
+  overflow: hidden;
+  color: var(--fg);
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-meta {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+
+.file-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.file-name { color: var(--fg); font-weight: 550; }
-
-.file-meta {
-  margin-top: 2px;
-  color: var(--fg-dim);
-  font-size: 12px;
+.file-time {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .anno-count {

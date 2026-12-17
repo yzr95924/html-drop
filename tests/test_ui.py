@@ -81,7 +81,7 @@ def test_index_does_not_persist_credentials(ui_server):
 def test_file_list_contract(ui_server):
     # goal: files are keyboard-selectable and expose useful metadata
     # case: file list markup and rendering code
-    # checks: item activation, absolute-time tooltip and annotation badges
+    # checks: item activation, visible upload time, tooltip and annotation badges
     js = _get(ui_server, "/app.js")[2].decode("utf-8")
     assert 'id="file-list"' in _get(ui_server, "/")[2].decode("utf-8")
     assert '.file-item[data-name]' in js
@@ -90,7 +90,11 @@ def test_file_list_contract(ui_server):
     assert "annotation_count" in js
     assert "anno-count" in js
     assert "fmtTimeAbs" in js
+    assert 'time.className = "file-time"' in js
+    assert "time.textContent = fmtTimeAbs(file.mtime)" in js
     assert 'item.title = "最后更新 " + fmtTimeAbs(file.mtime)' in js
+    css = _get(ui_server, "/style.css")[2].decode("utf-8")
+    assert ".file-time {" in css
 
 
 def test_file_list_failure_is_retryable(ui_server):

@@ -85,12 +85,19 @@
     name.className = "file-name";
     name.textContent = file.name;
     copy.appendChild(name);
+    var meta = document.createElement("span");
+    meta.className = "file-meta";
     if (file.title) {
-      var meta = document.createElement("span");
-      meta.className = "file-meta";
-      meta.textContent = file.title;
-      copy.appendChild(meta);
+      var title = document.createElement("span");
+      title.className = "file-title";
+      title.textContent = file.title;
+      meta.appendChild(title);
     }
+    var time = document.createElement("span");
+    time.className = "file-time";
+    time.textContent = fmtTimeAbs(file.mtime);
+    meta.appendChild(time);
+    copy.appendChild(meta);
     item.appendChild(copy);
     item.title = "最后更新 " + fmtTimeAbs(file.mtime);
 
