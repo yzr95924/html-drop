@@ -15,7 +15,7 @@ name: html-drop-server
 
 services:
   html-drop-server:
-    image: ghcr.io/yzr95924/html-drop-server:0.6.3
+    image: ghcr.io/yzr95924/html-drop-server:0.6.4
     restart: unless-stopped
     environment:
       # Missing or empty values fail at container startup.

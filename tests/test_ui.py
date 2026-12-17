@@ -97,6 +97,21 @@ def test_file_list_contract(ui_server):
     assert ".file-time {" in css
 
 
+def test_version_label_contract(ui_server):
+    # goal: the management page shows which server version it talks to
+    # case: top-left panel header markup and script
+    # checks: version slot sits next to the title and is filled from /api/health
+    html = _get(ui_server, "/")[2].decode("utf-8")
+    panel = html.split('class="panel-head"', 1)[1].split("</div>", 1)[0]
+    assert 'id="version"' in panel
+    assert html.index("<h1>html-drop</h1>") < html.index('id="version"')
+    js = _get(ui_server, "/app.js")[2].decode("utf-8")
+    assert 'fetch("/api/health")' in js
+    assert '$version.textContent = "v" + data.version' in js
+    css = _get(ui_server, "/style.css")[2].decode("utf-8")
+    assert ".version {" in css
+
+
 def test_file_list_failure_is_retryable(ui_server):
     # goal: a failed list load is persistent and retryable
     # case: GET /api/files fails

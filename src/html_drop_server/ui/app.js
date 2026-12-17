@@ -6,6 +6,7 @@
   "use strict";
 
   var $fileList = document.getElementById("file-list");
+  var $version = document.getElementById("version");
   var $fileCount = document.getElementById("file-count");
   var $filesTitle = document.getElementById("files-title");
   var $filesSearch = document.getElementById("files-search");
@@ -1321,7 +1322,16 @@
     });
   });
 
+  function loadVersion() {
+    fetch("/api/health").then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (data) {
+      if (data && data.version) $version.textContent = "v" + data.version;
+    }).catch(function () {});
+  }
+
   applyAnnoSidebarVisibility();
+  loadVersion();
   loadFiles();
   probeSession(function () { setLoggedIn(true); }, null);
 })();

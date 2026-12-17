@@ -132,6 +132,12 @@ body.files-collapsed #files-expand { display: inline-block; }
   letter-spacing: -0.01em;
 }
 
+.version {
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .files-head {
   height: 44px;
   padding: 0 12px 0 20px;

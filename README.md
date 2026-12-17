@@ -77,11 +77,11 @@ cp client/html-drop-client.py ~/.local/bin/html-drop-client
 chmod +x ~/.local/bin/html-drop-client
 ```
 
-没有仓库时，从 tag 下载（把 `v0.6.3` 换成你要用的版本）：
+没有仓库时，从 tag 下载（把 `v0.6.4` 换成你要用的版本）：
 
 ```bash
 mkdir -p ~/.local/bin
-curl -fsSL https://raw.githubusercontent.com/yzr95924/html-drop/v0.6.3/client/html-drop-client.py -o ~/.local/bin/html-drop-client
+curl -fsSL https://raw.githubusercontent.com/yzr95924/html-drop/v0.6.4/client/html-drop-client.py -o ~/.local/bin/html-drop-client
 chmod +x ~/.local/bin/html-drop-client
 ```
 
